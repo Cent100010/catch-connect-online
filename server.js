@@ -430,37 +430,26 @@ function chooseBestDiscardIndex(room, cpuIdx) {
   return bestIdx;
 }
 
-function chooseDropGiveIndices(room, targetIdx, attackerIdx) {
-  const target = room.players[targetIdx];
-  const attacker = room.players[attackerIdx];
-  const pile = target.discardPile;
-  const takeCount = Math.min(2, pile.length);
-  if (takeCount <= 0) return [];
-
-  const unseen = buildUnseenCounts(room, targetIdx);
-  const scored = pile.map((c, idx) => {
-    let val = 0;
-    // 相手の公開ペアとの役シナジー・スート一致・数字一致が低いほど相手に渡しやすい
-    for (const pair of attacker.openPairs) {
-      if (isPair(c, pair[0]) || isPair(c, pair[1])) val += 1.6;
-      if (c.suit === pair[0].suit) val += 1.1;
-      if (c.rank === pair[0].rank || c.rank === pair[1].rank) val += 1.0;
-    }
-    // 同じスートや隣り合う数字の未見カードが多いほど相手の手札でペアになりやすい
-    const suitBase = cardKey(c);
-    val += (unseen[suitBase] || 0) * 0.45;
-    for (const r of RANKS) {
-      if (r !== c.rank && isPair(c, { suit: c.suit, rank: r })) {
-        val += (unseen[`${c.suit}_${r}`] || 0) * 0.30;
+function chooseDropTopDeckIndex(room, cpuIdx, simHand) {
+  let bestIdx = 0;
+  let bestKeepScore = -Infinity;
+  for (let k = 0; k < simHand.length; k++) {
+    const rem = simHand.filter((_, idx) => idx !== k);
+    const pairs = findOpenCandidates(rem).length;
+    let pot = 0;
+    for (let i = 0; i < rem.length; i++) {
+      for (let j = i + 1; j < rem.length; j++) {
+        if (rem[i].rank === rem[j].rank) pot += 1.0;
+        else if (rem[i].suit === rem[j].suit) pot += 0.25;
       }
     }
-    // 自分の最新捨て札（一番右）はキャッチ振り込みリスクを消すためわずかに優先して渡す
-    if (idx === pile.length - 1) val -= 0.15;
-    return { idx, val };
-  });
-
-  scored.sort((a, b) => a.val - b.val);
-  return scored.slice(0, takeCount).map(x => x.idx).sort((a, b) => a - b);
+    const keepScore = pairs * 10 + pot;
+    if (keepScore > bestKeepScore) {
+      bestKeepScore = keepScore;
+      bestIdx = k;
+    }
+  }
+  return bestIdx;
 }
 
 function chooseBestWinCandidate(room, cpuIdx, candidates, isCatch) {
@@ -593,12 +582,19 @@ function chooseBestSkillAction(room, cpuIdx) {
     options.push({ skillId: 'fight', score: gain });
   }
 
-  // 4. ブースト
-  if (room.deck.length > 0) {
-    const handPairs = findOpenCandidates(p.hand).length;
-    const needPairBoost = handPairs === 0 ? 0.42 : 0.26;
-    const baseScore = 0.30 + needPairBoost + (p.hand.length <= 3 ? 0.14 : 0);
-    options.push({ skillId: 'boost', score: baseScore });
+  // 4. ブースト（自分の古い捨て札を最大3枚手札に加える）
+  if (p.discardPile.length >= 1) {
+    const oldPairs = findOpenCandidates(p.hand).length;
+    const takeCnt = Math.min(3, p.discardPile.length);
+    const gained = p.discardPile.slice(0, takeCnt);
+    const simHand = [...p.hand, ...gained];
+    const newPairs = findOpenCandidates(simHand).length;
+    const pairDiff = Math.max(0, newPairs - oldPairs);
+    const pairGain = Math.min(1.20, pairDiff * 0.60);
+    const countGain = takeCnt === 3 ? 1.20 : (takeCnt === 2 ? 0.80 : 0.36);
+    const lowHandBonus = p.hand.length <= 3 ? 0.14 : 0.0;
+    const sc = countGain + pairGain + lowHandBonus + 0.18;
+    options.push({ skillId: 'boost', score: sc });
   }
 
   // 5. スキップ（捨て札を出さずにそのまま手番終了）
@@ -633,7 +629,7 @@ function chooseBestSkillAction(room, cpuIdx) {
     options.push({ skillId: 'bind', targetId: bestT, score: bestGain });
   }
 
-  // 7. ドロップ（捨て札が1枚以上ある相手1人を指定し、最大2枚を自分の手札に加える）
+  // 7. ドロップ（相手1人の最新捨て札1枚を手札に加え、手札1枚を山札の一番上に置く）
   const dropTargets = [0, 1, 2, 3].filter(o => o !== cpuIdx && room.players[o].discardPile.length >= 1);
   if (dropTargets.length > 0) {
     let bestT = dropTargets[0];
@@ -641,15 +637,19 @@ function chooseBestSkillAction(room, cpuIdx) {
     const oldPairs = findOpenCandidates(p.hand).length;
     for (const t of dropTargets) {
       const opp = room.players[t];
-      const giveIdxs = chooseDropGiveIndices(room, t, cpuIdx);
-      const gained = giveIdxs.map(idx => opp.discardPile[idx]);
-      const simHand = [...p.hand, ...gained];
-      const newPairs = findOpenCandidates(simHand).length;
-      const pairGain = newPairs > oldPairs ? 0.34 : 0.0;
-      const countGain = gained.length === 2 ? 0.80 : 0.36;
-      const lowHandBonus = p.hand.length <= 3 ? 0.14 : 0.0;
-      const rankBonus = scores[t] >= scores[cpuIdx] ? 0.05 : 0.0;
-      const sc = countGain + pairGain + lowHandBonus + rankBonus;
+      const taken = opp.discardPile[opp.discardPile.length - 1];
+      const simHand = [...p.hand, taken];
+      const putIdx = chooseDropTopDeckIndex(room, cpuIdx, simHand);
+      const remHand = simHand.filter((_, idx) => idx !== putIdx);
+      const newPairs = findOpenCandidates(remHand).length;
+      let sc;
+      if (newPairs > oldPairs) {
+        sc = 0.80 + (scores[t] >= scores[cpuIdx] ? 0.05 : 0.0);
+      } else if (putIdx === simHand.length - 1) {
+        sc = 0.05;
+      } else {
+        sc = 0.22 + (scores[t] >= scores[cpuIdx] ? 0.04 : 0.0);
+      }
       if (sc > bestScore) {
         bestScore = sc;
         bestT = t;
@@ -719,11 +719,11 @@ function getSkillOptionsForClient(room, playerIdx) {
   const hasShotTarget = players.some((pl, i) => i !== playerIdx && pl.score >= 2);
 
   return [
-    { id: 'boost', name: 'ブースト', desc: '山札からカードを1枚引く。', enabled: room.deck.length > 0, reason: room.deck.length === 0 ? '山札なし' : '' },
+    { id: 'boost', name: 'ブースト', desc: '自分の古い捨て札を最大3枚手札に加える。', enabled: players[playerIdx].discardPile.length >= 1, reason: players[playerIdx].discardPile.length >= 1 ? '' : '自分の捨て札なし' },
     { id: 'fight', name: 'ファイト', desc: '銀コインを1枚得る（コネクト時の点数が3倍）。', enabled: true, reason: '' },
     { id: 'change', name: 'チェンジ', desc: '相手の公開ペア1組と自分の公開ペア1組を交換する。', enabled: hasChangeTarget, reason: hasChangeTarget ? '' : '対象ペアなし' },
     { id: 'skip', name: 'スキップ', desc: '捨て札を出さずにそのまま手番を終了する。', enabled: true, reason: '' },
-    { id: 'drop', name: 'ドロップ', desc: '相手1人を指定し、その捨て札から2枚（1枚のみなら1枚）を自分の手札に加える（相手が選択）。', enabled: hasDropTarget, reason: hasDropTarget ? '' : '相手の捨て札なし' },
+    { id: 'drop', name: 'ドロップ', desc: '相手1人の最新捨て札1枚を手札に加え、手札1枚を山札の一番上に置く。', enabled: hasDropTarget, reason: hasDropTarget ? '' : '相手の捨て札なし' },
     { id: 'bind', name: 'バインド', desc: '金コイン未所持の相手1人に金コインを置く（4組オープン必須化）。', enabled: hasBindTarget, reason: hasBindTarget ? '' : '全員所持済み' },
     { id: 'trap', name: 'トラップ', desc: '銅コイン未所持の相手1人に銅コインを置く（重複不可・追加2点）。', enabled: hasTrapTarget, reason: hasTrapTarget ? '' : '全員所持済み' },
     { id: 'shot', name: 'ショット', desc: '持ち点が2点以上の相手1人の持ち点を1点減らす。', enabled: hasShotTarget, reason: hasShotTarget ? '' : '対象なし' }
@@ -782,8 +782,8 @@ function serializeGameState(room, viewerIdx) {
       attackerId: room.pendingDrop.attackerId,
       targetId: tId,
       targetName: room.players[tId]?.name || '',
-      requiredCount: room.pendingDrop.requiredCount,
-      waitingForMe: tId === viewerIdx
+      takenCard: room.pendingDrop.takenCard || null,
+      waitingForMe: room.pendingDrop.attackerId === viewerIdx
     };
   }
 
@@ -963,8 +963,12 @@ function advanceTurn(room) {
 function applySkillEffect(room, playerIdx, skillId, opts = {}) {
   const p = room.players[playerIdx];
   if (skillId === 'boost') {
-    if (room.deck.length > 0) p.hand.push(room.deck.pop());
-    addLog(room, `✨ ${p.name} が【ブースト】を発動！山札から1枚引きました。`, 'skill');
+    const takeCnt = Math.min(3, p.discardPile.length);
+    if (takeCnt > 0) {
+      const taken = p.discardPile.splice(0, takeCnt);
+      p.hand.push(...taken);
+      addLog(room, `✨ ${p.name} が【ブースト】を発動！自分の古い捨て札${taken.length}枚を手札に加えました。`, 'skill');
+    }
     room.turnPhase = 'main';
   } else if (skillId === 'fight') {
     p.silverCoins += 1;
@@ -1003,24 +1007,22 @@ function applySkillEffect(room, playerIdx, skillId, opts = {}) {
   } else if (skillId === 'drop') {
     const tIdx = opts.targetId;
     const t = room.players[tIdx];
-    const reqCount = Math.min(2, t.discardPile.length);
-    if (reqCount <= 0) {
+    if (t.discardPile.length < 1) {
       room.turnPhase = 'main';
       return false;
     }
-    if (t.isCpu || !t.connected) {
-      const idxs = chooseDropGiveIndices(room, tIdx, playerIdx);
-      const taken = [];
-      for (let k = idxs.length - 1; k >= 0; k--) {
-        taken.unshift(t.discardPile.splice(idxs[k], 1)[0]);
-      }
-      p.hand.push(...taken);
-      addLog(room, `✨ ${p.name} が ${t.name} に【ドロップ】を発動！${t.name} の捨て札から${taken.length}枚を手札に加えました。`, 'skill');
+    const taken = t.discardPile.pop();
+    p.hand.push(taken);
+    if (p.isCpu || !p.connected) {
+      const putIdx = chooseDropTopDeckIndex(room, playerIdx, p.hand);
+      const [returned] = p.hand.splice(putIdx, 1);
+      room.deck.push(returned);
+      addLog(room, `✨ ${p.name} が ${t.name} に【ドロップ】を発動！最新捨て札1枚を手札に加え、1枚を山札の上に置きました。`, 'skill');
       room.turnPhase = 'main';
     } else {
-      room.pendingDrop = { attackerId: playerIdx, targetId: tIdx, requiredCount: reqCount };
-      room.turnPhase = 'dropWait';
-      addLog(room, `✨ ${p.name} が ${t.name} に【ドロップ】を発動！${t.name} の選択待ちです。`, 'skill');
+      room.pendingDrop = { attackerId: playerIdx, targetId: tIdx, takenCard: taken };
+      room.turnPhase = 'dropTopDeck';
+      addLog(room, `✨ ${p.name} が ${t.name} に【ドロップ】を発動！${t.name} の最新捨て札1枚を手札に加えました。`, 'skill');
     }
   }
   return false;
@@ -1221,19 +1223,12 @@ io.on('connection', socket => {
     const p = room.players[pIdx];
     const type = payload?.type;
 
-    if (type === 'dropGive' && room.pendingDrop && room.pendingDrop.targetId === pIdx) {
-      const reqCount = Math.min(room.pendingDrop.requiredCount, p.discardPile.length);
-      const raw = Array.isArray(payload.indices) ? payload.indices.map(Number) : [];
-      const uniq = [...new Set(raw)].filter(idx => Number.isInteger(idx) && idx >= 0 && idx < p.discardPile.length);
-      if (uniq.length !== reqCount) return;
-      uniq.sort((a, b) => a - b);
-      const attacker = room.players[room.pendingDrop.attackerId];
-      const taken = [];
-      for (let k = uniq.length - 1; k >= 0; k--) {
-        taken.unshift(p.discardPile.splice(uniq[k], 1)[0]);
-      }
-      attacker.hand.push(...taken);
-      addLog(room, `${p.name} が捨て札から${taken.length}枚を選び、${attacker.name} の手札に加えました。`);
+    if (type === 'dropTopDeck' && room.turnPhase === 'dropTopDeck' && room.pendingDrop && room.pendingDrop.attackerId === pIdx) {
+      const cardIdx = Number(payload?.cardIdx);
+      if (!Number.isInteger(cardIdx) || cardIdx < 0 || cardIdx >= p.hand.length) return;
+      const [returned] = p.hand.splice(cardIdx, 1);
+      room.deck.push(returned);
+      addLog(room, `${p.name} が手札から1枚を山札の一番上に置きました。`);
       room.pendingDrop = null;
       room.turnPhase = 'main';
       broadcastGame(room);
@@ -1395,15 +1390,11 @@ io.on('connection', socket => {
     p.socketId = null;
     if (room.status === 'playing') {
       addLog(room, `${p.name} が切断したため、CPUが代行します。`);
-      if (room.pendingDrop && room.pendingDrop.targetId === info.playerIndex) {
-        const attacker = room.players[room.pendingDrop.attackerId];
-        if (p.discardPile.length > 0 && attacker) {
-          const idxs = chooseDropGiveIndices(room, info.playerIndex, room.pendingDrop.attackerId);
-          const taken = [];
-          for (let k = idxs.length - 1; k >= 0; k--) {
-            taken.unshift(p.discardPile.splice(idxs[k], 1)[0]);
-          }
-          attacker.hand.push(...taken);
+      if (room.pendingDrop && room.pendingDrop.attackerId === info.playerIndex) {
+        if (p.hand.length > 0) {
+          const putIdx = chooseDropTopDeckIndex(room, info.playerIndex, p.hand);
+          const [returned] = p.hand.splice(putIdx, 1);
+          room.deck.push(returned);
         }
         room.pendingDrop = null;
         room.turnPhase = 'main';
