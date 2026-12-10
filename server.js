@@ -865,6 +865,22 @@ function startNewRound(room, starterIdx) {
   }
 
   addLog(room, `--- ラウンド ${room.roundCount} 開始（${room.players[starterIdx].name} から） ---`, 'important');
+  beginTurnForCurrentPlayer(room);
+}
+
+function beginTurnForCurrentPlayer(room) {
+  const idx = room.currentPlayerIndex;
+  const active = room.players[idx];
+  room.pendingSkill = null;
+  if (active && !active.isCpu && active.connected && getCatchCandidates(room, idx).length === 0) {
+    if (room.deck.length > 0) {
+      active.hand.push(room.deck.pop());
+      addLog(room, `${active.name} がカードを1枚引きました。`);
+    }
+    room.turnPhase = 'main';
+  } else {
+    room.turnPhase = 'drawChoice';
+  }
   broadcastGame(room);
   scheduleCpuIfNeeded(room);
 }
@@ -923,10 +939,7 @@ function advanceTurn(room) {
     return;
   }
   room.currentPlayerIndex = (room.currentPlayerIndex + 1) % 4;
-  room.turnPhase = 'drawChoice';
-  room.pendingSkill = null;
-  broadcastGame(room);
-  scheduleCpuIfNeeded(room);
+  beginTurnForCurrentPlayer(room);
 }
 
 function applySkillEffect(room, playerIdx, skillId, opts = {}) {
