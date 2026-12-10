@@ -659,10 +659,8 @@ function renderGame(state) {
       && state.currentPlayerIndex === state.myId && state.turnPhase === 'skillChoice';
     const skillTimingNotice = isMySkillChoice
       ? '<div class="skill-timing-notice">✨ 特殊能力を使用できるタイミングです！ 操作欄から能力を選んでください。</div>'
-      : (isMySkipReturn ? '<div class="skill-timing-notice">🔁 スキップ発動：山札の一番上に戻すカードを1枚クリックしてください。</div>' : '');
-    const handHint = isMySkipReturn
-      ? '<span class="muted">山札の上に戻すカードをクリック</span>'
-      : (canDiscardByClick ? '<span class="muted">捨てるカードをクリック</span>' : '');
+      : '';
+    const handHint = canDiscardByClick ? '<span class="muted">捨てるカードをクリック</span>' : '';
     const handArea = isMe
       ? `<div class="hand-line"><strong>あなたの手札（${p.hand.length}枚）</strong>${handHint}</div><div class="cards hand-cards">${p.hand.map((card, index) => cardHtml(card, handMode ? index : null, handMode)).join('') || '<span class="muted">手札なし</span>'}</div>${skillTimingNotice}${opportunityNotice}${handOpenArea}`
       : `<div class="hand-line"><strong>手札</strong><span>${p.handCount}枚（非公開）</span></div>`;
