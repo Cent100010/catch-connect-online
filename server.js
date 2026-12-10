@@ -227,7 +227,18 @@ function getConnectCandidates(room, playerIdx) {
 
 const RANK_POINTS = [3, 1, -1, -3];
 
-function computeExactRankPoints(scores) {
+function computeExactRankPoints(scores, winnerId = -1) {
+  if (winnerId >= 0) {
+    const indexed = [0, 1, 2, 3].sort((a, b) => {
+      if (scores[b] !== scores[a]) return scores[b] - scores[a];
+      if (a === winnerId) return -1;
+      if (b === winnerId) return 1;
+      return b - a;
+    });
+    const pts = [0, 0, 0, 0];
+    indexed.forEach((pIdx, rankIdx) => { pts[pIdx] = RANK_POINTS[rankIdx]; });
+    return pts;
+  }
   const indexed = [0, 1, 2, 3].sort((a, b) => scores[b] - scores[a]);
   const pts = [0, 0, 0, 0];
   let i = 0;
@@ -246,10 +257,10 @@ function computeExactRankPoints(scores) {
 /**
  * 1位+3 / 2位+1 / 3位-1 / 4位-3 を想定した期待順位ポイント効用関数
  */
-function evalStandingsUtility(scores, myId) {
+function evalStandingsUtility(scores, myId, winnerId = -1) {
   const minScore = Math.min(...scores);
   if (minScore <= 0) {
-    return computeExactRankPoints(scores)[myId];
+    return computeExactRankPoints(scores, winnerId)[myId];
   }
   const exactPts = computeExactRankPoints(scores)[myId];
   const myScore = scores[myId];
@@ -473,7 +484,7 @@ function chooseBestWinCandidate(room, cpuIdx, candidates, isCatch) {
         nextScores[o] -= room.players[o].brownCoins * 2;
       }
     }
-    const u = evalStandingsUtility(nextScores, cpuIdx);
+    const u = evalStandingsUtility(nextScores, cpuIdx, cpuIdx);
     if (u > bestU) {
       bestU = u;
       best = cand;
@@ -778,14 +789,20 @@ function serializeGameState(room, viewerIdx) {
 
   let result = null;
   if (room.status === 'finished') {
+    const lastWinnerId = room.lastWin?.winnerId ?? -1;
     const sorted = room.players
       .map((pl, idx) => ({ idx, name: pl.name, score: pl.score }))
-      .sort((a, b) => b.score - a.score);
-    let rank = 1;
-    result = sorted.map((item, i) => {
-      if (i > 0 && item.score < sorted[i - 1].score) rank = i + 1;
-      return { rank, name: item.name, score: item.score };
-    });
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.idx === lastWinnerId) return -1;
+        if (b.idx === lastWinnerId) return 1;
+        return b.idx - a.idx;
+      });
+    result = sorted.map((item, i) => ({
+      rank: i + 1,
+      name: item.name,
+      score: item.score
+    }));
   }
 
   return {
@@ -909,6 +926,7 @@ function finishRoundWithWin(room, winnerIdx, winType, winCand) {
 
   room.lastWin = {
     id: `win_${Date.now()}_${Math.random()}`,
+    winnerId: winnerIdx,
     winnerName: winner.name,
     winType,
     yakuList: winCand.yakuList,
@@ -928,14 +946,14 @@ function finishRoundWithWin(room, winnerIdx, winType, winCand) {
     return;
   }
 
-  startNewRound(room, winnerIdx);
+  startNewRound(room, 0);
 }
 
 function advanceTurn(room) {
   if (room.status !== 'playing') return;
   if (room.deck.length === 0) {
     addLog(room, '山札が尽きたため、このラウンドは引き分け（流局）です。', 'important');
-    startNewRound(room, (room.currentPlayerIndex + 1) % 4);
+    startNewRound(room, 0);
     return;
   }
   room.currentPlayerIndex = (room.currentPlayerIndex + 1) % 4;
@@ -1190,7 +1208,7 @@ io.on('connection', socket => {
       }
     }
     room.status = 'playing';
-    startNewRound(room, Math.floor(Math.random() * 4));
+    startNewRound(room, 0);
   });
 
   socket.on('action', payload => {
