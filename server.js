@@ -1,3 +1,5 @@
+'use strict';
+
 const path = require('path');
 const http = require('http');
 const express = require('express');
@@ -6,54 +8,24 @@ const { Server } = require('socket.io');
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
+
 const PORT = process.env.PORT || 3000;
-
-app.use(express.static(path.join(__dirname, 'public')));
-app.get('/health', (_req, res) => res.json({ ok: true }));
-
 const SUITS = ['♠️', '♣️', '❤️', '♦️'];
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8'];
-const SKILLS = [
-  { id: 'boost', name: 'ブースト', desc: '山札からカードを1枚引く' },
-  { id: 'skip', name: 'スキップ', desc: 'このターンを終了する' },
-  { id: 'fight', name: 'ファイト', desc: '銀コインを1枚得る' },
-  { id: 'change', name: 'チェンジ', desc: '相手の公開ペア1組と自分の2組目を交換する' },
-  { id: 'bind', name: 'バインド', desc: '相手1人に金コインを置く' },
-  { id: 'break', name: 'ブレイク', desc: '条件を満たす相手のペアを破壊する' },
-  { id: 'shot', name: 'ショット', desc: '持ち点2点以上の相手を1点減らす' },
-  { id: 'trap', name: 'トラップ', desc: '相手1人に銅コインを置く' }
-];
-const rooms = new Map();
+const RANK_NUM = { A: 1, '2': 2, '3': 3, '4': 4, '5': 5, '6': 6, '7': 7, '8': 8 };
+const RED_SUITS = new Set(['❤️', '♦️']);
+const BLACK_SUITS = new Set(['♠️', '♣️']);
 
-function safeName(value, fallback = 'プレイヤー') {
-  const name = String(value || '').trim().replace(/[<>]/g, '').slice(0, 16);
-  return name || fallback;
-}
-function randomRoomCode() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code;
-  do {
-    code = Array.from({ length: 5 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-  } while (rooms.has(code));
-  return code;
-}
-function addLog(room, text, type = 'normal') {
-  room.logs.push({ text, type, time: Date.now() });
-  if (room.logs.length > 160) room.logs.splice(0, room.logs.length - 160);
-}
-function cloneCard(card) {
-  return card ? { suit: card.suit, rank: card.rank } : null;
-}
-function clonePair(pair) {
-  return pair.map(cloneCard);
-}
-function cardLabel(card) {
-  return card ? `${card.suit}${card.rank}` : '不明なカード';
-}
-function playerLabel(p) {
-  return p ? p.name : '空席';
-}
-function createDeck() {
+const rooms = new Map();
+const socketToRoom = new Map();
+
+app.get('/', (req, res) => {
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
+
+// ======================== カード・ペア・役判定 ========================
+
+function makeDeck() {
   const deck = [];
   for (const suit of SUITS) {
     for (const rank of RANKS) {
@@ -61,873 +33,1348 @@ function createDeck() {
       deck.push({ suit, rank });
     }
   }
-  return deck;
-}
-function shuffle(deck) {
   for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
   return deck;
 }
-function rankNum(rank) {
-  return rank === 'A' ? 1 : Number.parseInt(rank, 10);
+
+function isPair(c1, c2) {
+  if (!c1 || !c2 || c1.suit !== c2.suit) return false;
+  const r1 = RANK_NUM[c1.rank];
+  const r2 = RANK_NUM[c2.rank];
+  return r1 === r2 || Math.abs(r1 - r2) === 1 || (r1 === 1 && r2 === 8) || (r1 === 8 && r2 === 1);
 }
-function isValidPair(a, b) {
-  if (!a || !b || a.suit !== b.suit) return false;
-  if (a.rank === b.rank) return true;
-  const r1 = rankNum(a.rank), r2 = rankNum(b.rank);
-  return Math.abs(r1 - r2) === 1 || (r1 === 1 && r2 === 8) || (r1 === 8 && r2 === 1);
+
+function isSameMatch(pair) {
+  return pair[0].suit === pair[1].suit && pair[0].rank === pair[1].rank;
 }
-function findAllPairsInHand(hand) {
-  const pairs = [];
+
+function is18Pair(pair) {
+  const r1 = RANK_NUM[pair[0].rank];
+  const r2 = RANK_NUM[pair[1].rank];
+  return (r1 === 1 && r2 === 8) || (r1 === 8 && r2 === 1);
+}
+
+function evaluateYaku(pairs4, isCatch = false) {
+  const cards = pairs4.flat();
+  const suits = new Set(cards.map(c => c.suit));
+  const ranks = new Set(cards.map(c => c.rank));
+  const yakuList = [];
+  let totalScore = 0;
+
+  if (ranks.size === 1) {
+    yakuList.push('ワンナンバー');
+    totalScore += 100;
+  } else if (ranks.size === 2) {
+    yakuList.push('ツーナンバー');
+    totalScore += 4;
+  } else if (ranks.size === 3) {
+    yakuList.push('スリーナンバー');
+    totalScore += 2;
+  } else if (ranks.size === 4) {
+    yakuList.push('フォーナンバー');
+    totalScore += 1;
+  }
+
+  if (ranks.size === 8) {
+    yakuList.push('ストレート');
+    totalScore += 4;
+  }
+
+  if (suits.size === 1) {
+    yakuList.push('フラッシュ');
+    totalScore += 4;
+  } else if ([...suits].every(s => BLACK_SUITS.has(s))) {
+    yakuList.push('ブラックマーク');
+    totalScore += 2;
+  } else if ([...suits].every(s => RED_SUITS.has(s))) {
+    yakuList.push('レッドマーク');
+    totalScore += 2;
+  } else if (suits.size === 4) {
+    yakuList.push('フォーマーク');
+    totalScore += 1;
+  }
+
+  const matches = pairs4.filter(isSameMatch).length;
+  if (matches === 4) {
+    yakuList.push('フォーマッチ');
+    totalScore += 4;
+  } else if (matches === 3) {
+    yakuList.push('スリーマッチ');
+    totalScore += 2;
+  } else if (matches === 2) {
+    yakuList.push('ツーマッチ');
+    totalScore += 1;
+  } else if (matches === 1 && isCatch) {
+    yakuList.push('ワンマッチ');
+    totalScore += 1;
+  }
+
+  if (isCatch) {
+    const count18 = pairs4.filter(is18Pair).length;
+    if (count18 === 1) {
+      yakuList.push('ワンワンエイト');
+      totalScore += 1;
+    }
+  }
+
+  return { yakuList, totalScore };
+}
+
+function findOpenCandidates(hand) {
+  const res = [];
   for (let i = 0; i < hand.length; i++) {
     for (let j = i + 1; j < hand.length; j++) {
-      if (isValidPair(hand[i], hand[j])) pairs.push([i, j]);
-    }
-  }
-  return pairs;
-}
-function combinations(arr, k) {
-  if (k === 0) return [[]];
-  if (arr.length < k) return [];
-  const [head, ...tail] = arr;
-  return [
-    ...combinations(tail, k - 1).map(c => [head, ...c]),
-    ...combinations(tail, k)
-  ];
-}
-function calculateYaku(pairs4, isCatch) {
-  const cards = pairs4.flat();
-  const suitsSet = new Set(cards.map(c => c.suit));
-  const ranksSet = new Set(cards.map(c => c.rank));
-  const hasSpade = suitsSet.has('♠️');
-  const hasClub = suitsSet.has('♣️');
-  const hasHeart = suitsSet.has('❤️');
-  const hasDiamond = suitsSet.has('♦️');
-  let totalScore = 0;
-  const yakuList = [];
-
-  if (hasSpade && hasClub && hasHeart && hasDiamond) { totalScore += 1; yakuList.push('フォーマーク(1点)'); }
-  if (hasSpade && hasClub && !hasHeart && !hasDiamond) { totalScore += 2; yakuList.push('ブラックマーク(2点)'); }
-  if (hasHeart && hasDiamond && !hasSpade && !hasClub) { totalScore += 2; yakuList.push('レッドマーク(2点)'); }
-  if (suitsSet.size === 1) { totalScore += 4; yakuList.push('フラッシュ(4点)'); }
-  if (ranksSet.size === 8) { totalScore += 4; yakuList.push('ストレート(4点)'); }
-
-  let a8Count = 0;
-  for (const pair of pairs4) {
-    if (pair[0].suit === pair[1].suit &&
-      ((pair[0].rank === 'A' && pair[1].rank === '8') || (pair[0].rank === '8' && pair[1].rank === 'A'))) a8Count++;
-  }
-  if (a8Count === 1 && isCatch) { totalScore += 1; yakuList.push('ワンワンエイト(1点)'); }
-
-  const samePairCount = pairs4.filter(pair => pair[0].suit === pair[1].suit && pair[0].rank === pair[1].rank).length;
-  if (samePairCount === 4) { totalScore += 4; yakuList.push('フォーマッチ(4点)'); }
-  else if (samePairCount === 3) { totalScore += 2; yakuList.push('スリーマッチ(2点)'); }
-  else if (samePairCount === 2) { totalScore += 1; yakuList.push('ツーマッチ(1点)'); }
-  else if (samePairCount === 1 && isCatch) { totalScore += 1; yakuList.push('ワンマッチ(1点)'); }
-
-  if (ranksSet.size === 1) { totalScore += 100; yakuList.push('ワンナンバー(100点)'); }
-  else if (ranksSet.size === 2) { totalScore += 4; yakuList.push('ツーナンバー(4点)'); }
-  else if (ranksSet.size === 3) { totalScore += 2; yakuList.push('スリーナンバー(2点)'); }
-  else if (ranksSet.size === 4) { totalScore += 1; yakuList.push('フォーナンバー(1点)'); }
-  return { totalScore, yakuList };
-}
-function findAllScoringSets(openPairs, newPair, isCatch) {
-  if (openPairs.length < 3) return [];
-  const choices = openPairs.length === 3
-    ? [openPairs.map((pair, i) => ({ pair, index: i }))]
-    : combinations(openPairs.map((pair, index) => ({ pair, index })), 3);
-  const valid = [];
-  for (const chosen of choices) {
-    const pairs4 = [...chosen.map(x => x.pair), newPair];
-    const { totalScore, yakuList } = calculateYaku(pairs4, isCatch);
-    if (totalScore >= 1) {
-      valid.push({
-        totalScore, yakuList, pairs4,
-        openIndices: chosen.map(x => x.index)
-      });
-    }
-  }
-  return valid;
-}
-function bestScoringSet(openPairs, newPair, isCatch) {
-  const valid = findAllScoringSets(openPairs, newPair, isCatch);
-  return valid.reduce((best, item) => !best || item.totalScore > best.totalScore ? item : best, null);
-}
-function catchCandidates(room, playerId) {
-  const p = room.players[playerId];
-  const required = p.goldCoins > 0 ? 4 : 3;
-  if (p.openPairs.length < required) return [];
-  const out = [];
-  for (const other of room.players) {
-    if (other.id === p.id || other.discardPile.length === 0) continue;
-    const topCard = other.discardPile[other.discardPile.length - 1];
-    for (let handIndex = 0; handIndex < p.hand.length; handIndex++) {
-      const myCard = p.hand[handIndex];
-      if (!isValidPair(topCard, myCard)) continue;
-      const results = findAllScoringSets(p.openPairs, [topCard, myCard], true);
-      for (const result of results) {
-        out.push({
-          id: out.length,
-          targetId: other.id,
-          targetName: other.name,
-          targetCard: cloneCard(topCard),
-          myCard: cloneCard(myCard),
-          handIndex,
-          totalScore: result.totalScore,
-          yakuList: result.yakuList,
-          pairs4: result.pairs4.map(clonePair)
-        });
+      if (isPair(hand[i], hand[j])) {
+        res.push({ i, j, card1: hand[i], card2: hand[j] });
       }
     }
   }
-  return out;
+  return res;
 }
-function connectCandidates(room, playerId) {
-  const p = room.players[playerId];
-  const required = p.goldCoins > 0 ? 4 : 3;
-  if (p.openPairs.length < required) return [];
-  const out = [];
-  for (const [i, j] of findAllPairsInHand(p.hand)) {
-    const newPair = [p.hand[i], p.hand[j]];
-    const results = findAllScoringSets(p.openPairs, newPair, false);
-    for (const result of results) {
-      out.push({
-        id: out.length, i, j,
-        openIndices: result.openIndices,
-        totalScore: result.totalScore,
-        yakuList: result.yakuList,
-        pairs4: result.pairs4.map(clonePair),
-        multiplier: p.silverCoins > 0 ? 2 : 1,
-        damage: result.totalScore * (p.silverCoins > 0 ? 2 : 1)
+
+function getCatchCandidates(room, playerIdx) {
+  const p = room.players[playerIdx];
+  if (p.goldCoins > 0 || p.openPairs.length !== 3) return [];
+  const res = [];
+  let idCounter = 0;
+  for (let oppIdx = 0; oppIdx < 4; oppIdx++) {
+    if (oppIdx === playerIdx) continue;
+    const opp = room.players[oppIdx];
+    if (opp.discardPile.length === 0) continue;
+    const topCard = opp.discardPile[opp.discardPile.length - 1];
+    for (let hIdx = 0; hIdx < p.hand.length; hIdx++) {
+      if (isPair(topCard, p.hand[hIdx])) {
+        const pairs4 = [...p.openPairs, [topCard, p.hand[hIdx]]];
+        const { yakuList, totalScore } = evaluateYaku(pairs4, true);
+        if (totalScore >= 1) {
+          res.push({
+            id: `catch_${idCounter++}`,
+            targetId: oppIdx,
+            targetName: opp.name,
+            targetCard: topCard,
+            handIndex: hIdx,
+            pairs4,
+            yakuList,
+            totalScore,
+            damage: totalScore * 3
+          });
+        }
+      }
+    }
+  }
+  return res;
+}
+
+function getConnectCandidates(room, playerIdx) {
+  const p = room.players[playerIdx];
+  const reqOpen = p.goldCoins > 0 ? 4 : 3;
+  if (p.openPairs.length < reqOpen) return [];
+  const mult = p.silverCoins > 0 ? 3 : 1; // 調整案: 銀コインはコネクト3倍
+
+  if (p.goldCoins > 0) {
+    // 金コイン所持時は場に4組オープンでコネクト可能
+    const pairs4 = p.openPairs.slice(0, 4);
+    const { yakuList, totalScore } = evaluateYaku(pairs4, false);
+    if (totalScore < 1) return [];
+    return [{
+      id: 'connect_gold',
+      i: 0,
+      j: 0,
+      isGoldFourOpen: true,
+      pairs4,
+      yakuList,
+      totalScore,
+      multiplier: mult,
+      damage: totalScore * mult
+    }];
+  }
+
+  const cands = findOpenCandidates(p.hand);
+  const res = [];
+  let idCounter = 0;
+  for (const c of cands) {
+    const pairs4 = [...p.openPairs, [c.card1, c.card2]];
+    const { yakuList, totalScore } = evaluateYaku(pairs4, false);
+    if (totalScore >= 1) {
+      res.push({
+        id: `conn_${idCounter++}`,
+        i: c.i,
+        j: c.j,
+        isGoldFourOpen: false,
+        pairs4,
+        yakuList,
+        totalScore,
+        multiplier: mult,
+        damage: totalScore * mult
       });
     }
   }
-  return out;
-}
-function availableTargets(room, actorId, skillId) {
-  return room.players.filter(p => {
-    if (p.id === actorId) return false;
-    if (skillId === 'change') return p.openPairs.length > 0;
-    if (skillId === 'bind') return p.goldCoins === 0;
-    if (skillId === 'break') return p.openPairs.length >= 3 && p.discardPile.length >= 2;
-    if (skillId === 'shot') return p.score > 1;
-    return skillId === 'trap';
-  });
-}
-function skillOptions(room, actorId) {
-  return SKILLS.map(skill => {
-    if (['boost', 'skip', 'fight'].includes(skill.id)) return { ...skill, enabled: true, reason: '' };
-    const targets = availableTargets(room, actorId, skill.id);
-    let reason = '';
-    if (!targets.length) {
-      if (skill.id === 'change') reason = '相手に公開ペアがありません';
-      if (skill.id === 'bind') reason = '金コインを置ける相手がいません';
-      if (skill.id === 'break') reason = '公開ペア3組以上・捨て札2枚以上の相手がいません';
-      if (skill.id === 'shot') reason = '持ち点2点以上の相手がいません';
-    }
-    return { ...skill, enabled: targets.length > 0, reason };
-  });
-}
-function scoringText(candidate) {
-  return `${candidate.yakuList.join('、')} / 合計${candidate.totalScore}点`;
+  return res;
 }
 
-function addHumanPlayer(id, name, socketId) {
-  return {
-    id, name: safeName(name, `プレイヤー${id + 1}`), isCpu: false, socketId,
-    score: 15, hand: [], openPairs: [], discardPile: [],
-    goldCoins: 0, silverCoins: 0, brownCoins: 0, usedSkillThisTurn: null
-  };
-}
-function addCpuPlayer(id, score) {
-  return {
-    id, name: `CPU ${id}`, isCpu: true, socketId: null,
-    score, hand: [], openPairs: [], discardPile: [],
-    goldCoins: 0, silverCoins: 0, brownCoins: 0, usedSkillThisTurn: null
-  };
-}
-function getRoomForSocket(socket) {
-  const code = socket.data.roomCode;
-  const room = code ? rooms.get(code) : null;
-  if (!room) return { room: null, player: null };
-  const player = room.players.find(p => p && p.socketId === socket.id) || null;
-  return { room, player };
-}
-function lobbyView(room, socketId) {
-  return {
-    code: room.code,
-    isHost: room.hostSocketId === socketId,
-    initialScore: room.initialScore,
-    players: room.players.map((p, i) => p ? {
-      id: i, name: p.name, isCpu: false,
-      isHost: p.socketId === room.hostSocketId
-    } : null)
-  };
-}
-function updateLobby(room) {
-  for (const p of room.players) {
-    if (p && p.socketId) io.to(p.socketId).emit('lobbyState', lobbyView(room, p.socketId));
+// ======================== 期待順位ポイント最大化の最良CPU AI ========================
+
+const RANK_POINTS = [3, 1, -1, -3];
+
+function computeExactRankPoints(scores) {
+  const indexed = [0, 1, 2, 3].sort((a, b) => scores[b] - scores[a]);
+  const pts = [0, 0, 0, 0];
+  let i = 0;
+  while (i < 4) {
+    let j = i;
+    while (j < 4 && scores[indexed[j]] === scores[indexed[i]]) j++;
+    let sum = 0;
+    for (let k = i; k < j; k++) sum += RANK_POINTS[k];
+    const avg = sum / (j - i);
+    for (let k = i; k < j; k++) pts[indexed[k]] = avg;
+    i = j;
   }
+  return pts;
 }
-function publicState(room, myId) {
-  const me = room.players[myId];
-  const state = {
-    status: room.status,
+
+/**
+ * 1位+3 / 2位+1 / 3位-1 / 4位-3 を想定した期待順位ポイント効用関数
+ */
+function evalStandingsUtility(scores, myId) {
+  const minScore = Math.min(...scores);
+  if (minScore <= 0) {
+    return computeExactRankPoints(scores)[myId];
+  }
+  const exactPts = computeExactRankPoints(scores)[myId];
+  const myScore = scores[myId];
+  const others = scores.filter((_, i) => i !== myId);
+  const maxOther = Math.max(...others);
+  const sorted = [...scores].sort((a, b) => b - a);
+
+  // 現在順位ポイントをベースに、今後の逆転・防衛余力（点差と0点までの余裕）を連続値で評価
+  let utility = exactPts * 0.72;
+  // 他者との相対点差による順位維持/逆転期待
+  for (const os of others) {
+    const diff = myScore - os;
+    utility += Math.tanh(diff / 5.5) * 0.42;
+  }
+  // 0点終了ラインへの近さ（自分が0点付近だと4位確定リスク急増）
+  if (myScore <= 4) {
+    utility -= (5 - myScore) * 0.22;
+  }
+  // 1位との差が小さく、次で逆転できる位置ならボーナス
+  if (myScore < maxOther && maxOther - myScore <= 3) {
+    utility += 0.18;
+  }
+  // 自分がトップかつ3位以下が0点付近なら早期決着有利
+  if (myScore >= sorted[0] && sorted[3] <= 4) {
+    utility += 0.25;
+  }
+  return utility;
+}
+
+function cardKey(c) {
+  return `${c.suit}_${c.rank}`;
+}
+
+/**
+ * 見えているカードから山札・未公開手札に何枚残っているかをカウントする
+ */
+function buildUnseenCounts(room, observerIdx) {
+  const counts = {};
+  for (const s of SUITS) {
+    for (const r of RANKS) {
+      counts[`${s}_${r}`] = 2;
+    }
+  }
+  const dec = c => {
+    const k = cardKey(c);
+    if (counts[k] > 0) counts[k]--;
+  };
+  room.players.forEach((p, idx) => {
+    for (const pair of p.openPairs) {
+      dec(pair[0]);
+      dec(pair[1]);
+    }
+    for (const c of p.discardPile) dec(c);
+    if (idx === observerIdx) {
+      for (const c of p.hand) dec(c);
+    }
+  });
+  return counts;
+}
+
+/**
+ * 既存の公開ペア群に対して、新規ペア(または4組目候補)を加えたときの期待役点評価
+ */
+function scorePartialPairs(pairs) {
+  if (pairs.length === 0) return 0;
+  const cards = pairs.flat();
+  const suits = new Set(cards.map(c => c.suit));
+  const ranks = new Set(cards.map(c => c.rank));
+  const matches = pairs.filter(isSameMatch).length;
+
+  const count18 = pairs.filter(is18Pair).length;
+  let s = matches * 1.4 + (count18 === 1 ? 0.85 : (count18 >= 2 ? -0.4 : 0));
+  if (suits.size === 1) s += 3.2 * (pairs.length / 4);
+  else if ([...suits].every(su => BLACK_SUITS.has(su)) || [...suits].every(su => RED_SUITS.has(su))) {
+    s += 1.6 * (pairs.length / 4);
+  } else if (suits.size === 4 && pairs.length >= 3) {
+    s += 0.7;
+  }
+  if (ranks.size <= 2) s += 2.8;
+  else if (ranks.size === 3) s += 1.3;
+  else if (ranks.size === 4 && pairs.length >= 3) s += 0.5;
+  if (ranks.size === cards.length && cards.length >= 6) s += 1.2; // ストレート気配
+
+  if (pairs.length === 4) {
+    const { totalScore } = evaluateYaku(pairs, false);
+    return totalScore >= 1 ? totalScore * 2.5 : -10;
+  }
+  return s;
+}
+
+/**
+ * カード1枚を手札に残す価値（他カードとのペア候補・山札の相方残存数）
+ */
+function cardKeepValue(card, hand, openPairs, unseenCounts) {
+  let v = 0;
+  for (const h of hand) {
+    if (h !== card && isPair(card, h)) v += 4.5;
+  }
+  // 未知領域の相方枚数
+  const r = RANK_NUM[card.rank];
+  const adj = [
+    r,
+    r === 1 ? 8 : r - 1,
+    r === 8 ? 1 : r + 1
+  ];
+  for (const nr of new Set(adj)) {
+    const rStr = nr === 1 ? 'A' : String(nr);
+    v += (unseenCounts[`${card.suit}_${rStr}`] || 0) * 0.9;
+  }
+  // 公開ペアとの役シナジー
+  if (openPairs.length > 0) {
+    const openCards = openPairs.flat();
+    if (openCards.some(c => c.suit === card.suit)) v += 0.8;
+    if (openCards.some(c => c.rank === card.rank)) v += 0.9;
+  }
+  return v;
+}
+
+/**
+ * 捨て札として出したときの「他家のキャッチ放銃危険度」を計算
+ */
+function discardDangerPenalty(room, cpuIdx, card) {
+  const scores = room.players.map(p => p.score);
+  const curU = evalStandingsUtility(scores, cpuIdx);
+  let penalty = 0;
+  for (let o = 0; o < 4; o++) {
+    if (o === cpuIdx) continue;
+    const opp = room.players[o];
+    if (opp.goldCoins > 0 || opp.openPairs.length !== 3) continue;
+    // 相手が3組オープンしてキャッチ待ち状態
+    let estScore = 1;
+    const testPairs = [...opp.openPairs, [card, card]];
+    const { totalScore } = evaluateYaku(testPairs, true);
+    estScore = Math.max(1, totalScore);
+    const dmg = estScore * 3;
+    const afterScores = [...scores];
+    afterScores[cpuIdx] -= dmg;
+    for (let k = 0; k < 4; k++) {
+      if (k !== o && room.players[k].brownCoins > 0) {
+        afterScores[k] -= room.players[k].brownCoins * 2;
+      }
+    }
+    const lossU = curU - evalStandingsUtility(afterScores, cpuIdx);
+    // 相手の手札枚数が多いほど相方を持っている確率が高い
+    const hitProb = Math.min(0.65, opp.hand.length * 0.13);
+    penalty += Math.max(0, lossU) * hitProb * 2.2;
+  }
+  return penalty;
+}
+
+function chooseBestDiscardIndex(room, cpuIdx) {
+  const p = room.players[cpuIdx];
+  const unseen = buildUnseenCounts(room, cpuIdx);
+  let bestIdx = 0;
+  let bestCost = Infinity;
+  for (let i = 0; i < p.hand.length; i++) {
+    const c = p.hand[i];
+    const rest = p.hand.filter((_, idx) => idx !== i);
+    const keepVal = cardKeepValue(c, rest, p.openPairs, unseen);
+    const danger = discardDangerPenalty(room, cpuIdx, c);
+    const cost = keepVal + danger * 3.0;
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+function chooseDropGiveIndices(room, targetIdx, attackerIdx) {
+  const target = room.players[targetIdx];
+  const attacker = room.players[attackerIdx];
+  const pile = target.discardPile;
+  const takeCount = Math.min(2, pile.length);
+  if (takeCount <= 0) return [];
+
+  const unseen = buildUnseenCounts(room, targetIdx);
+  const scored = pile.map((c, idx) => {
+    let val = 0;
+    // 相手の公開ペアとの役シナジー・スート一致・数字一致が低いほど相手に渡しやすい
+    for (const pair of attacker.openPairs) {
+      if (isPair(c, pair[0]) || isPair(c, pair[1])) val += 1.6;
+      if (c.suit === pair[0].suit) val += 1.1;
+      if (c.rank === pair[0].rank || c.rank === pair[1].rank) val += 1.0;
+    }
+    // 同じスートや隣り合う数字の未見カードが多いほど相手の手札でペアになりやすい
+    const suitBase = cardKey(c);
+    val += (unseen[suitBase] || 0) * 0.45;
+    for (const r of RANKS) {
+      if (r !== c.rank && isPair(c, { suit: c.suit, rank: r })) {
+        val += (unseen[`${c.suit}_${r}`] || 0) * 0.30;
+      }
+    }
+    // 自分の最新捨て札（一番右）はキャッチ振り込みリスクを消すためわずかに優先して渡す
+    if (idx === pile.length - 1) val -= 0.15;
+    return { idx, val };
+  });
+
+  scored.sort((a, b) => a.val - b.val);
+  return scored.slice(0, takeCount).map(x => x.idx).sort((a, b) => a - b);
+}
+
+function chooseBestWinCandidate(room, cpuIdx, candidates, isCatch) {
+  if (candidates.length === 0) return null;
+  const scores = room.players.map(p => p.score);
+  const curU = evalStandingsUtility(scores, cpuIdx);
+
+  let best = null;
+  let bestU = -Infinity;
+  for (const cand of candidates) {
+    const nextScores = [...scores];
+    if (isCatch) {
+      nextScores[cand.targetId] -= cand.damage;
+    } else {
+      for (let o = 0; o < 4; o++) {
+        if (o !== cpuIdx) nextScores[o] -= cand.damage;
+      }
+    }
+    for (let o = 0; o < 4; o++) {
+      if (o !== cpuIdx && room.players[o].brownCoins > 0) {
+        nextScores[o] -= room.players[o].brownCoins * 2;
+      }
+    }
+    const u = evalStandingsUtility(nextScores, cpuIdx);
+    if (u > bestU) {
+      bestU = u;
+      best = cand;
+    }
+  }
+  // もしゲームが終了するアガリで、自分が今アガると3位以下に確定し、かつスルーしても十分逆転の余地がある場合は見送る
+  const minAfter = (() => {
+    const ns = [...scores];
+    if (isCatch) ns[best.targetId] -= best.damage;
+    else for (let o = 0; o < 4; o++) if (o !== cpuIdx) ns[o] -= best.damage;
+    for (let o = 0; o < 4; o++) if (o !== cpuIdx) ns[o] -= room.players[o].brownCoins * 2;
+    return Math.min(...ns);
+  })();
+  if (minAfter <= 0 && bestU < curU - 0.35 && room.deck.length >= 12) {
+    return null;
+  }
+  return best;
+}
+
+function chooseBestOpenCandidate(room, cpuIdx) {
+  const p = room.players[cpuIdx];
+  const cands = findOpenCandidates(p.hand);
+  const maxOpen = p.goldCoins > 0 ? 4 : 3;
+  if (cands.length === 0 || p.openPairs.length >= maxOpen) return null;
+
+  const unseen = buildUnseenCounts(room, cpuIdx);
+  let best = null;
+  let bestVal = -Infinity;
+
+  for (const c of cands) {
+    const nextPairs = [...p.openPairs, [c.card1, c.card2]];
+    // 金コインなしで4組目を開けると通常の3組+手札アガリより遅れるので、まだアガれないなら3組目で止めてコネクトを待つ戦略も比較
+    let val = scorePartialPairs(nextPairs);
+    // 残った手札の質
+    const rest = p.hand.filter((_, idx) => idx !== c.i && idx !== c.j);
+    let restPairs = findOpenCandidates(rest).length;
+    val += restPairs * 1.8;
+    for (const rc of rest) {
+      val += cardKeepValue(rc, rest, nextPairs, unseen) * 0.15;
+    }
+    if (val > bestVal) {
+      bestVal = val;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/**
+ * 特殊能力の期待順位ポイント最大化選択
+ */
+function chooseBestSkillAction(room, cpuIdx) {
+  const p = room.players[cpuIdx];
+  const scores = room.players.map(pl => pl.score);
+  const curU = evalStandingsUtility(scores, cpuIdx);
+
+  const options = [];
+
+  // 1. トラップ（重複不可）
+  const trapTargets = [0, 1, 2, 3].filter(o => o !== cpuIdx && room.players[o].brownCoins === 0);
+  if (trapTargets.length > 0) {
+    let bestT = trapTargets[0];
+    let bestGain = -Infinity;
+    for (const t of trapTargets) {
+      const sHit = [...scores];
+      sHit[t] -= 2;
+      const oppT = room.players[t];
+      const trig = oppT.goldCoins > 0 ? 0.72 : (oppT.openPairs.length >= 3 ? 0.50 : (oppT.openPairs.length === 2 ? 0.64 : 0.72));
+      const gain = (evalStandingsUtility(sHit, cpuIdx) - curU) * trig;
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestT = t;
+      }
+    }
+    options.push({ skillId: 'trap', targetId: bestT, score: bestGain });
+  }
+
+  // 2. ショット
+  const shotTargets = [0, 1, 2, 3].filter(o => o !== cpuIdx && room.players[o].score >= 2);
+  if (shotTargets.length > 0) {
+    let bestT = shotTargets[0];
+    let bestGain = -Infinity;
+    for (const t of shotTargets) {
+      const sHit = [...scores];
+      sHit[t] -= 1;
+      let gain = evalStandingsUtility(sHit, cpuIdx) - curU;
+      if (room.players[t].score === 2) gain += 0.45;
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestT = t;
+      }
+    }
+    options.push({ skillId: 'shot', targetId: bestT, score: bestGain });
+  }
+
+  // 3. ファイト（コネクト3倍）
+  {
+    const handPairs = findOpenCandidates(p.hand).length;
+    const basePot = scorePartialPairs(p.openPairs);
+    const winProb = Math.min(0.58, 0.24 + handPairs * 0.12 + (p.hand.length >= 4 ? 0.08 : 0)) * (p.goldCoins > 0 ? 0.65 : 1.0);
+    const estYaku = Math.max(1.5, Math.min(4.5, basePot * 0.65 + 1.0));
+    const bonusDmg = estYaku * 2;
+    const sConn = scores.map((sc, idx) => idx === cpuIdx ? sc : sc - estYaku * 3 - room.players[idx].brownCoins * 2);
+    const sNorm = scores.map((sc, idx) => idx === cpuIdx ? sc : sc - estYaku - room.players[idx].brownCoins * 2);
+    const gain = (evalStandingsUtility(sConn, cpuIdx) - evalStandingsUtility(sNorm, cpuIdx)) * winProb + bonusDmg * 0.04;
+    options.push({ skillId: 'fight', score: gain });
+  }
+
+  // 4. ブースト
+  if (room.deck.length > 0) {
+    const handPairs = findOpenCandidates(p.hand).length;
+    const needPairBoost = handPairs === 0 ? 0.42 : 0.26;
+    const baseScore = 0.30 + needPairBoost + (p.hand.length <= 3 ? 0.14 : 0);
+    options.push({ skillId: 'boost', score: baseScore });
+  }
+
+  // 5. スキップ（捨て札を出さずにそのまま手番終了）
+  if (p.hand.length >= 2) {
+    let dangerMin = Infinity;
+    for (const c of p.hand) {
+      dangerMin = Math.min(dangerMin, discardDangerPenalty(room, cpuIdx, c));
+    }
+    if (!Number.isFinite(dangerMin)) dangerMin = 0;
+    const handPairs = findOpenCandidates(p.hand).length;
+    const score = 0.08 + dangerMin * 0.72 - (handPairs > 0 ? 0.40 : 0.0);
+    options.push({ skillId: 'skip', score });
+  }
+
+  // 6. バインド（相手がアガった場合の損失期待値から直接評価）
+  const bindTargets = [0, 1, 2, 3].filter(o => o !== cpuIdx && room.players[o].goldCoins === 0);
+  if (bindTargets.length > 0) {
+    let bestT = bindTargets[0];
+    let bestGain = -Infinity;
+    for (const t of bindTargets) {
+      const opp = room.players[t];
+      const sLose = scores.map((sc, idx) => idx === t ? sc : sc - 2.5 - room.players[idx].brownCoins * 2);
+      const lossPrevented = Math.max(0.2, curU - evalStandingsUtility(sLose, cpuIdx));
+      const speedFactor = opp.openPairs.length >= 3 ? 1.50 : (opp.openPairs.length === 2 ? 0.78 : 0.20);
+      const rankBonus = scores[t] >= scores[cpuIdx] ? 0.20 : 0.04;
+      const gain = lossPrevented * speedFactor + rankBonus;
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestT = t;
+      }
+    }
+    options.push({ skillId: 'bind', targetId: bestT, score: bestGain });
+  }
+
+  // 7. ドロップ（捨て札が1枚以上ある相手1人を指定し、最大2枚を自分の手札に加える）
+  const dropTargets = [0, 1, 2, 3].filter(o => o !== cpuIdx && room.players[o].discardPile.length >= 1);
+  if (dropTargets.length > 0) {
+    let bestT = dropTargets[0];
+    let bestScore = -Infinity;
+    const oldPairs = findOpenCandidates(p.hand).length;
+    for (const t of dropTargets) {
+      const opp = room.players[t];
+      const giveIdxs = chooseDropGiveIndices(room, t, cpuIdx);
+      const gained = giveIdxs.map(idx => opp.discardPile[idx]);
+      const simHand = [...p.hand, ...gained];
+      const newPairs = findOpenCandidates(simHand).length;
+      const pairGain = newPairs > oldPairs ? 0.34 : 0.0;
+      const countGain = gained.length === 2 ? 0.80 : 0.36;
+      const lowHandBonus = p.hand.length <= 3 ? 0.14 : 0.0;
+      const rankBonus = scores[t] >= scores[cpuIdx] ? 0.05 : 0.0;
+      const sc = countGain + pairGain + lowHandBonus + rankBonus;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestT = t;
+      }
+    }
+    options.push({ skillId: 'drop', targetId: bestT, score: bestScore });
+  }
+
+  // 8. チェンジ（自分の1組目・2組目どちらでも可）
+  const changeTargets = [0, 1, 2, 3].filter(o => o !== cpuIdx && room.players[o].openPairs.length >= 1);
+  if (changeTargets.length > 0 && p.openPairs.length >= 2) {
+    let bestMyIdx = 1;
+    let bestT = changeTargets[0];
+    let bestOppIdx = 0;
+    let bestGain = -Infinity;
+    const myBase = scorePartialPairs(p.openPairs);
+
+    for (let myIdx = 0; myIdx < 2; myIdx++) {
+      for (const t of changeTargets) {
+        const opp = room.players[t];
+        const oppBase = scorePartialPairs(opp.openPairs);
+        for (let oi = 0; oi < opp.openPairs.length; oi++) {
+          const myNext = [...p.openPairs];
+          const oppNext = [...opp.openPairs];
+          [myNext[myIdx], oppNext[oi]] = [oppNext[oi], myNext[myIdx]];
+          const myDiff = scorePartialPairs(myNext) - myBase;
+          const oppDrop = oppBase - scorePartialPairs(oppNext);
+          const rankWeight = scores[t] >= scores[cpuIdx] ? 0.14 : 0.06;
+          const gain = myDiff * 0.22 + Math.max(0, oppDrop) * rankWeight;
+          if (gain > bestGain) {
+            bestGain = gain;
+            bestMyIdx = myIdx;
+            bestT = t;
+            bestOppIdx = oi;
+          }
+        }
+      }
+    }
+    options.push({ skillId: 'change', myPairIdx: bestMyIdx, targetId: bestT, pairIdx: bestOppIdx, score: bestGain });
+  }
+
+  if (options.length === 0) return null;
+  options.sort((a, b) => b.score - a.score);
+  return options[0];
+}
+
+// ======================== ルーム・ゲーム状態管理 ========================
+
+function makeRoomCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return rooms.has(code) ? makeRoomCode() : code;
+}
+
+function addLog(room, text, type = 'normal') {
+  room.logs.push({ text, type });
+  if (room.logs.length > 150) room.logs.shift();
+}
+
+function getSkillOptionsForClient(room, playerIdx) {
+  const players = room.players;
+  const hasBindTarget = players.some((pl, i) => i !== playerIdx && pl.goldCoins === 0);
+  const hasTrapTarget = players.some((pl, i) => i !== playerIdx && pl.brownCoins === 0);
+  const hasChangeTarget = players.some((pl, i) => i !== playerIdx && pl.openPairs.length >= 1);
+  const hasDropTarget = players.some((pl, i) => i !== playerIdx && pl.discardPile.length >= 1);
+  const hasShotTarget = players.some((pl, i) => i !== playerIdx && pl.score >= 2);
+
+  return [
+    { id: 'boost', name: 'ブースト', desc: '山札からカードを1枚引く。', enabled: room.deck.length > 0, reason: room.deck.length === 0 ? '山札なし' : '' },
+    { id: 'fight', name: 'ファイト', desc: '銀コインを1枚得る（コネクト時の点数が3倍）。', enabled: true, reason: '' },
+    { id: 'change', name: 'チェンジ', desc: '相手の公開ペア1組と自分の公開ペア1組を交換する。', enabled: hasChangeTarget, reason: hasChangeTarget ? '' : '対象ペアなし' },
+    { id: 'skip', name: 'スキップ', desc: '捨て札を出さずにそのまま手番を終了する。', enabled: true, reason: '' },
+    { id: 'drop', name: 'ドロップ', desc: '相手1人を指定し、その捨て札から2枚（1枚のみなら1枚）を自分の手札に加える（相手が選択）。', enabled: hasDropTarget, reason: hasDropTarget ? '' : '相手の捨て札なし' },
+    { id: 'bind', name: 'バインド', desc: '金コイン未所持の相手1人に金コインを置く（4組オープン必須化）。', enabled: hasBindTarget, reason: hasBindTarget ? '' : '全員所持済み' },
+    { id: 'trap', name: 'トラップ', desc: '銅コイン未所持の相手1人に銅コインを置く（重複不可・追加2点）。', enabled: hasTrapTarget, reason: hasTrapTarget ? '' : '全員所持済み' },
+    { id: 'shot', name: 'ショット', desc: '持ち点が2点以上の相手1人の持ち点を1点減らす。', enabled: hasShotTarget, reason: hasShotTarget ? '' : '対象なし' }
+  ];
+}
+
+function serializeGameState(room, viewerIdx) {
+  const isTurnViewer = room.currentPlayerIndex === viewerIdx;
+  const active = room.players[room.currentPlayerIndex];
+  let catchCandidates = [];
+  let connectCandidates = [];
+  let openCandidates = [];
+  let skillOptions = [];
+  let myPairOptions = [];
+  let targetOptions = [];
+  let skillPairOptions = [];
+  let skillTargetName = '';
+
+  if (room.status === 'playing' && isTurnViewer && !active.isCpu) {
+    if (room.turnPhase === 'drawChoice') {
+      catchCandidates = getCatchCandidates(room, viewerIdx);
+    } else if (room.turnPhase === 'main') {
+      connectCandidates = getConnectCandidates(room, viewerIdx);
+      if (active.openPairs.length < 4) {
+        openCandidates = findOpenCandidates(active.hand);
+      }
+    } else if (room.turnPhase === 'skillChoice') {
+      skillOptions = getSkillOptionsForClient(room, viewerIdx);
+    } else if (room.turnPhase === 'skillMyPair') {
+      myPairOptions = active.openPairs.map((pair, index) => ({ index, pair }));
+    } else if (room.turnPhase === 'skillTarget') {
+      const sid = room.pendingSkill?.skillId;
+      targetOptions = room.players
+        .map((pl, id) => ({ id, name: pl.name, score: pl.score }))
+        .filter(t => {
+          if (t.id === viewerIdx) return false;
+          const pl = room.players[t.id];
+          if (sid === 'bind') return pl.goldCoins === 0;
+          if (sid === 'trap') return pl.brownCoins === 0;
+          if (sid === 'shot') return pl.score >= 2;
+          if (sid === 'drop') return pl.discardPile.length >= 1;
+          if (sid === 'change') return pl.openPairs.length >= 1;
+          return false;
+        });
+    } else if (room.turnPhase === 'skillPair' && room.pendingSkill?.targetId !== undefined) {
+      const target = room.players[room.pendingSkill.targetId];
+      skillTargetName = target?.name || '';
+      skillPairOptions = (target?.openPairs || []).map((pair, index) => ({ index, pair }));
+    }
+  }
+
+  let pendingDrop = null;
+  if (room.pendingDrop) {
+    const tId = room.pendingDrop.targetId;
+    pendingDrop = {
+      attackerId: room.pendingDrop.attackerId,
+      targetId: tId,
+      targetName: room.players[tId]?.name || '',
+      requiredCount: room.pendingDrop.requiredCount,
+      waitingForMe: tId === viewerIdx
+    };
+  }
+
+  let result = null;
+  if (room.status === 'finished') {
+    const sorted = room.players
+      .map((pl, idx) => ({ idx, name: pl.name, score: pl.score }))
+      .sort((a, b) => b.score - a.score);
+    let rank = 1;
+    result = sorted.map((item, i) => {
+      if (i > 0 && item.score < sorted[i - 1].score) rank = i + 1;
+      return { rank, name: item.name, score: item.score };
+    });
+  }
+
+  return {
     code: room.code,
-    myId,
-    host: room.hostSocketId === me.socketId,
-    initialScore: room.initialScore,
+    status: room.status,
+    myId: viewerIdx,
     roundCount: room.roundCount,
     deckCount: room.deck.length,
     currentPlayerIndex: room.currentPlayerIndex,
-    turnPhase: room.turnPhase,
-    players: room.players.map(p => ({
-      id: p.id, name: p.name, isCpu: p.isCpu, connected: Boolean(p.socketId),
-      score: p.score, handCount: p.hand.length,
-      ...(p.id === myId ? { hand: p.hand.map(cloneCard) } : {}),
-      openPairs: p.openPairs.map(clonePair), discardPile: p.discardPile.map(cloneCard),
-      goldCoins: p.goldCoins, silverCoins: p.silverCoins, brownCoins: p.brownCoins
+    turnPhase: active?.isCpu && room.status === 'playing' && !room.pendingDrop ? 'cpu' : room.turnPhase,
+    players: room.players.map((pl, idx) => ({
+      id: idx,
+      name: pl.name,
+      isCpu: pl.isCpu,
+      connected: pl.connected,
+      score: pl.score,
+      goldCoins: pl.goldCoins,
+      silverCoins: pl.silverCoins,
+      brownCoins: pl.brownCoins,
+      handCount: pl.hand.length,
+      hand: idx === viewerIdx ? pl.hand : [],
+      openPairs: pl.openPairs,
+      discardPile: pl.discardPile
     })),
-    logs: room.logs.slice(-100),
-    pendingBreak: room.pendingBreak ? {
-      attackerId: room.pendingBreak.attackerId,
-      targetId: room.pendingBreak.targetId,
-      pair: clonePair(room.pendingBreak.pair),
-      waitingForMe: room.pendingBreak.targetId === myId
-    } : null,
-    pendingSkill: room.pendingSkill && room.pendingSkill.actorId === myId ? {
-      skillId: room.pendingSkill.skillId,
-      targetId: room.pendingSkill.targetId,
-      stage: room.pendingSkill.stage
-    } : null,
-    catchCandidates: [], openCandidates: [], connectCandidates: [],
-    skillOptions: [], targetOptions: [], skillPairOptions: [],
-    result: room.result || null,
-    // 直近のアガリ情報。次ラウンド開始後もフロント側で表示できるよう保持する。
-    lastWin: room.lastWin ? {
-      id: room.lastWin.id,
-      winnerId: room.lastWin.winnerId,
-      winnerName: room.lastWin.winnerName,
-      winType: room.lastWin.winType,
-      yakuList: [...room.lastWin.yakuList],
-      totalScore: room.lastWin.totalScore,
-      multiplier: room.lastWin.multiplier,
-      finalScore: room.lastWin.finalScore,
-      damage: room.lastWin.damage,
-      targetName: room.lastWin.targetName,
-      pairs4: room.lastWin.pairs4.map(clonePair),
-      caughtCard: cloneCard(room.lastWin.caughtCard),
-      pairedHandCard: cloneCard(room.lastWin.pairedHandCard)
-    } : null
+    catchCandidates,
+    connectCandidates,
+    openCandidates,
+    skillOptions,
+    myPairOptions,
+    targetOptions,
+    skillPairOptions,
+    skillTargetName,
+    skillId: room.pendingSkill?.skillId || null,
+    pendingDrop,
+    lastWin: room.lastWin,
+    logs: room.logs,
+    result
   };
-  if (room.status === 'playing' && room.currentPlayerIndex === myId) {
-    if (room.turnPhase === 'drawChoice') state.catchCandidates = catchCandidates(room, myId).map(c => ({
-      id: c.id, targetId: c.targetId, targetName: c.targetName,
-      targetCard: c.targetCard, myCard: c.myCard,
-      totalScore: c.totalScore, yakuList: c.yakuList,
-      damage: c.totalScore * 3, pairs4: c.pairs4
-    }));
-    if (room.turnPhase === 'main') {
-      const p = room.players[myId];
-      state.openCandidates = findAllPairsInHand(p.hand).map(([i, j]) => ({
-        i, j, card1: cloneCard(p.hand[i]), card2: cloneCard(p.hand[j])
-      }));
-      state.connectCandidates = connectCandidates(room, myId);
-    }
-    if (room.turnPhase === 'skillChoice') state.skillOptions = skillOptions(room, myId);
-    if (room.turnPhase === 'skillTarget' && room.pendingSkill?.actorId === myId) {
-      state.targetOptions = availableTargets(room, myId, room.pendingSkill.skillId).map(p => ({ id: p.id, name: p.name, score: p.score, openPairs: p.openPairs.map(clonePair) }));
-    }
-    if (room.turnPhase === 'skillPair' && room.pendingSkill?.actorId === myId) {
-      const target = room.players[room.pendingSkill.targetId];
-      state.skillPairOptions = target ? target.openPairs.map((pair, index) => ({ index, pair: clonePair(pair) })) : [];
-      state.skillTargetName = target?.name || '';
-      state.skillId = room.pendingSkill.skillId;
-    }
-  }
-  return state;
-}
-function updateViews(room) {
-  if (!room) return;
-  for (const p of room.players) {
-    if (p && p.socketId) io.to(p.socketId).emit('gameState', publicState(room, p.id));
-  }
-}
-function notify(socket, message, isError = false) {
-  socket.emit('notice', { message, isError });
 }
 
-function resetRound(room) {
-  room.roundCount += 1;
-  room.deck = shuffle(createDeck());
-  room.pendingBreak = null;
-  room.pendingSkill = null;
-  room.players.forEach(p => {
-    p.hand = []; p.openPairs = []; p.discardPile = [];
-    p.goldCoins = 0; p.silverCoins = 0; p.brownCoins = 0; p.usedSkillThisTurn = null;
+function broadcastLobby(room) {
+  room.players.forEach((p, idx) => {
+    if (!p || p.isCpu || !p.socketId) return;
+    io.to(p.socketId).emit('lobbyState', {
+      code: room.code,
+      isHost: idx === room.hostIndex,
+      players: room.players.map((pl, i) => pl ? { name: pl.name, isHost: i === room.hostIndex } : null)
+    });
   });
-  for (let round = 0; round < 5; round++) {
-    for (const p of room.players) if (room.deck.length) p.hand.push(room.deck.pop());
-  }
-  addLog(room, `--- ラウンド${room.roundCount} を開始しました ---`, 'important');
 }
-function startGame(room) {
-  room.status = 'playing';
-  room.roundCount = 0;
-  room.lastWinnerId = -1;
-  room.result = null;
-  room.lastWin = null;
-  room.winSequence = 0;
-  room.isGameOver = false;
-  room.turnPhase = 'wait';
-  room.cpuBusy = false;
-  for (let i = 0; i < 4; i++) {
-    if (!room.players[i]) room.players[i] = addCpuPlayer(i, room.initialScore);
-    else {
-      room.players[i].score = room.initialScore;
-      room.players[i].hand = []; room.players[i].openPairs = []; room.players[i].discardPile = [];
-      room.players[i].goldCoins = 0; room.players[i].silverCoins = 0; room.players[i].brownCoins = 0;
-    }
-  }
-  addLog(room, 'ゲームを開始しました。空席はCPUが担当します。', 'important');
-  resetRound(room);
-  room.currentPlayerIndex = 0;
-  beginTurn(room);
+
+function broadcastGame(room) {
+  room.players.forEach((p, idx) => {
+    if (!p || p.isCpu || !p.socketId) return;
+    io.to(p.socketId).emit('gameState', serializeGameState(room, idx));
+  });
 }
-function beginTurn(room) {
-  if (!room || room.status !== 'playing' || room.isGameOver) return;
-  const p = room.players[room.currentPlayerIndex];
-  if (!p) return;
-  p.usedSkillThisTurn = null;
+
+// ======================== ゲーム進行ロジック ========================
+
+function startNewRound(room, starterIdx) {
+  room.roundCount += 1;
+  room.deck = makeDeck();
+  room.currentPlayerIndex = starterIdx;
+  room.turnPhase = 'drawChoice';
   room.pendingSkill = null;
-  addLog(room, `【ラウンド${room.roundCount} : ${p.name} のターン】`);
-  if (p.isCpu) {
-    room.turnPhase = 'cpu';
-    updateViews(room);
-    setTimeout(() => playCpuTurn(room), 250);
-    return;
-  }
-  const catches = catchCandidates(room, p.id);
-  if (catches.length) {
-    room.turnPhase = 'drawChoice';
-    addLog(room, `${p.name}: 【キャッチ】が可能です。キャッチするかドローするかを選んでください。`, 'important');
-    updateViews(room);
-  } else {
-    drawForHuman(room, p.id);
-  }
-}
-function startNextRound(room) {
-  if (room.players.some(p => p.score <= 0)) {
-    finishGame(room);
-    return;
-  }
-  resetRound(room);
-  room.currentPlayerIndex = 0;
-  beginTurn(room);
-}
-function drawForHuman(room, playerId) {
-  if (room.status !== 'playing') return;
-  if (room.deck.length === 0) {
-    addLog(room, '⚠ 山札が無くなったため仕切り直します。', 'important');
-    resetRound(room);
-    room.currentPlayerIndex = 0;
-    beginTurn(room);
-    return;
-  }
-  const p = room.players[playerId];
-  p.hand.push(room.deck.pop());
-  addLog(room, `${p.name}: 山札から1枚引きました。`);
-  room.turnPhase = 'main';
-  updateViews(room);
-}
-function endTurn(room) {
-  if (room.status !== 'playing' || room.isGameOver) return;
-  room.pendingSkill = null;
-  room.pendingBreak = null;
-  room.currentPlayerIndex = (room.currentPlayerIndex + 1) % 4;
-  if (room.deck.length === 0) {
-    addLog(room, '⚠ 山札が無くなったため仕切り直します。', 'important');
-    resetRound(room);
-    room.currentPlayerIndex = 0;
-  }
-  beginTurn(room);
-}
-function applyTraps(room, winnerId) {
+  room.pendingDrop = null;
+
   for (const p of room.players) {
-    if (p.id !== winnerId && p.brownCoins > 0) {
-      const damage = p.brownCoins * 2;
-      p.score -= damage;
-      addLog(room, `トラップ発動！ ${p.name} は銅コイン${p.brownCoins}枚の効果で追加で${damage}点失いました。`, 'important');
+    p.hand = [];
+    for (let i = 0; i < 5; i++) p.hand.push(room.deck.pop());
+    p.openPairs = [];
+    p.discardPile = [];
+    p.goldCoins = 0;
+    p.silverCoins = 0;
+    p.brownCoins = 0;
+  }
+
+  addLog(room, `--- ラウンド ${room.roundCount} 開始（${room.players[starterIdx].name} から） ---`, 'important');
+  broadcastGame(room);
+  scheduleCpuIfNeeded(room);
+}
+
+function finishRoundWithWin(room, winnerIdx, winType, winCand) {
+  const winner = room.players[winnerIdx];
+  const dmg = winCand.damage;
+
+  if (winType === 'キャッチ') {
+    room.players[winCand.targetId].score -= dmg;
+    addLog(room, `🎉 ${winner.name} が ${winCand.targetName} からキャッチ！ 【${winCand.yakuList.join('、')}】 ${dmg}点ダメージ！`, 'important');
+  } else {
+    for (let i = 0; i < 4; i++) {
+      if (i !== winnerIdx) room.players[i].score -= dmg;
+    }
+    addLog(room, `🎉 ${winner.name} がコネクト！ 【${winCand.yakuList.join('、')}】 他の全員に${dmg}点ダメージ！`, 'important');
+  }
+
+  for (let i = 0; i < 4; i++) {
+    if (i !== winnerIdx && room.players[i].brownCoins > 0) {
+      const trapDmg = room.players[i].brownCoins * 2;
+      room.players[i].score -= trapDmg;
+      addLog(room, `🟤 トラップ精算：${room.players[i].name} は追加で${trapDmg}点失いました。`);
     }
   }
-}
-function finishRoundByWin(room, winnerId, winType, pairs4, yakuList, totalScore, multiplier, targetId = null, caughtCard = null, pairedHandCard = null) {
-  const winner = room.players[winnerId];
-  const finalScore = totalScore * multiplier;
-  const damage = winType === 'キャッチ' ? finalScore * 3 : finalScore;
-  // アガリ直後にラウンドが切り替わっても、全員の画面で役と8枚を表示できるよう記録。
-  room.winSequence = (room.winSequence || 0) + 1;
+
   room.lastWin = {
-    id: `${room.code}-${room.winSequence}`,
-    winnerId,
+    id: `win_${Date.now()}_${Math.random()}`,
     winnerName: winner.name,
     winType,
-    yakuList: [...yakuList],
-    totalScore,
-    multiplier,
-    finalScore,
-    damage,
-    targetName: winType === 'キャッチ' && targetId !== null ? room.players[targetId]?.name || '' : '',
-    pairs4: pairs4.map(clonePair),
-    caughtCard: cloneCard(caughtCard),
-    pairedHandCard: cloneCard(pairedHandCard)
+    yakuList: winCand.yakuList,
+    totalScore: winCand.totalScore,
+    multiplier: winCand.multiplier || 1,
+    finalScore: winType === 'キャッチ' ? winCand.totalScore : dmg,
+    pairs4: winCand.pairs4,
+    targetName: winCand.targetName || '',
+    damage: dmg
   };
-  if (winType === 'キャッチ') {
-    room.players[targetId].score -= damage;
-    const caughtDescription = caughtCard
-      ? `${room.players[targetId].name} の捨て札「${cardLabel(caughtCard)}」`
-      : `${room.players[targetId].name} の捨て札`;
-    const pairDescription = pairedHandCard ? `（手札の「${cardLabel(pairedHandCard)}」とペア）` : '';
-    addLog(room, `🎉 【キャッチ】 ${winner.name} が ${caughtDescription} をキャッチしてアガりました！${pairDescription} / 役: ${yakuList.join('、')} / ${totalScore}点${multiplier > 1 ? `×${multiplier}` : ''} / ダメージ${damage}点`, 'important');
-  } else {
-    room.players.forEach(p => { if (p.id !== winnerId) p.score -= damage; });
-    addLog(room, `🎉 【コネクト】 ${winner.name} がアガりました！ 役: ${yakuList.join('、')} / ${totalScore}点${multiplier > 1 ? `×${multiplier}` : ''} / 全員に${damage}点`, 'important');
+
+  if (room.players.some(p => p.score <= 0)) {
+    room.status = 'finished';
+    room.turnPhase = 'finished';
+    addLog(room, '🏁 持ち点が0点以下のプレイヤーが出たため、ゲーム終了です！', 'important');
+    broadcastGame(room);
+    return;
   }
-  room.lastWinnerId = winnerId;
-  applyTraps(room, winnerId);
-  addLog(room, '【全プレイヤーの残り点数】 ' + room.players.map(p => `${p.name}: ${p.score}点`).join(' '), 'important');
-  room.pendingBreak = null;
+
+  startNewRound(room, winnerIdx);
+}
+
+function advanceTurn(room) {
+  if (room.status !== 'playing') return;
+  if (room.deck.length === 0) {
+    addLog(room, '山札が尽きたため、このラウンドは引き分け（流局）です。', 'important');
+    startNewRound(room, (room.currentPlayerIndex + 1) % 4);
+    return;
+  }
+  room.currentPlayerIndex = (room.currentPlayerIndex + 1) % 4;
+  room.turnPhase = 'drawChoice';
   room.pendingSkill = null;
-  if (room.players.some(p => p.score <= 0)) finishGame(room);
-  else startNextRound(room);
+  broadcastGame(room);
+  scheduleCpuIfNeeded(room);
 }
-function finishGame(room) {
-  room.isGameOver = true;
-  room.status = 'finished';
-  room.turnPhase = 'finished';
-  const sorted = [...room.players].sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    if (a.id === room.lastWinnerId) return -1;
-    if (b.id === room.lastWinnerId) return 1;
-    return b.id - a.id;
-  });
-  room.result = sorted.map((p, index) => ({ rank: index + 1, id: p.id, name: p.name, score: p.score }));
-  addLog(room, '🏆 【ゲーム終了】最終順位: ' + sorted.map((p, i) => `${i + 1}位 ${p.name}（${p.score}点）`).join(' / '), 'important');
-  updateViews(room);
-}
-function performCatch(room, playerId, candidateId) {
-  const list = catchCandidates(room, playerId);
-  const candidate = list.find(c => c.id === Number(candidateId));
-  if (!candidate) return false;
-  const p = room.players[playerId];
-  const target = room.players[candidate.targetId];
-  const currentTop = target.discardPile[target.discardPile.length - 1];
-  const handCard = p.hand[candidate.handIndex];
-  if (!currentTop || !handCard || currentTop.suit !== candidate.targetCard.suit || currentTop.rank !== candidate.targetCard.rank ||
-      handCard.suit !== candidate.myCard.suit || handCard.rank !== candidate.myCard.rank) return false;
-  // ログ用に、相手の捨て札と自分が組み合わせる手札を確保してから移動する。
-  const caughtCard = cloneCard(currentTop);
-  const pairedHandCard = cloneCard(handCard);
-  target.discardPile.pop();
-  p.hand.splice(candidate.handIndex, 1);
-  finishRoundByWin(room, playerId, 'キャッチ', candidate.pairs4, candidate.yakuList, candidate.totalScore, 1, candidate.targetId, caughtCard, pairedHandCard);
-  return true;
-}
-function performConnect(room, playerId, candidateId) {
-  const list = connectCandidates(room, playerId);
-  const candidate = list.find(c => c.id === Number(candidateId));
-  if (!candidate) return false;
-  const p = room.players[playerId];
-  if (!p.hand[candidate.i] || !p.hand[candidate.j]) return false;
-  p.hand.splice(candidate.j, 1);
-  p.hand.splice(candidate.i, 1);
-  finishRoundByWin(room, playerId, 'コネクト', candidate.pairs4, candidate.yakuList, candidate.totalScore, candidate.multiplier);
-  return true;
-}
-function performOpen(room, playerId, i, j) {
-  const p = room.players[playerId];
-  i = Number(i); j = Number(j);
-  if (!Number.isInteger(i) || !Number.isInteger(j) || i === j || !p.hand[i] || !p.hand[j] || !isValidPair(p.hand[i], p.hand[j])) return false;
-  if (i > j) [i, j] = [j, i];
-  const c2 = p.hand.splice(j, 1)[0];
-  const c1 = p.hand.splice(i, 1)[0];
-  p.openPairs.push([c1, c2]);
-  addLog(room, `${p.name}: ペア (${cardLabel(c1)}, ${cardLabel(c2)}) をオープンしました。（公開${p.openPairs.length}組）`);
-  let drew = false;
-  if (room.deck.length > 0) {
-    p.hand.push(room.deck.pop());
-    addLog(room, `${p.name}: オープン効果で山札から1枚引きました。`);
-    drew = true;
-  }
-  if (p.openPairs.length === 2 && drew) {
-    if (p.isCpu) {
-      room.turnPhase = 'cpu';
-      updateViews(room);
-      return 'skill';
-    }
-    room.turnPhase = 'skillChoice';
-    updateViews(room);
-  } else {
-    room.turnPhase = p.isCpu ? 'cpu' : 'main';
-    updateViews(room);
-  }
-  return true;
-}
-function destroyPair(room, actorId, targetId, pairIdx) {
-  const actor = room.players[actorId];
-  const target = room.players[targetId];
-  const destroyed = target.openPairs.splice(pairIdx, 1)[0];
-  if (!destroyed) return false;
-  addLog(room, `${target.name} のペア (${cardLabel(destroyed[0])}, ${cardLabel(destroyed[1])}) が ${actor.name} のブレイクで破壊されました。`, 'important');
-  if (target.isCpu) {
-    target.discardPile.push(...destroyed);
-    const drawn = target.discardPile.splice(0, Math.min(2, target.discardPile.length));
-    target.hand.push(...drawn);
-    addLog(room, `${target.name} は捨て札の古いカード${drawn.length}枚を引きました。`);
-    return false;
-  }
-  room.pendingBreak = { attackerId, targetId, pair: destroyed };
-  room.turnPhase = 'breakDefense';
-  addLog(room, `${target.name}: 捨て札へ置くカードの順番を選んでください。`, 'important');
-  updateViews(room);
-  return true;
-}
-function applySkill(room, actorId, skillId, targetId = null, pairIdx = null) {
-  const actor = room.players[actorId];
-  const target = targetId === null ? null : room.players[targetId];
-  actor.usedSkillThisTurn = skillId;
-  addLog(room, `✨ ${actor.name} が特殊能力【${SKILLS.find(s => s.id === skillId)?.name || skillId}】を発動！`, 'skill');
-  room.pendingSkill = null;
+
+function applySkillEffect(room, playerIdx, skillId, opts = {}) {
+  const p = room.players[playerIdx];
   if (skillId === 'boost') {
-    if (room.deck.length > 0) actor.hand.push(room.deck.pop());
-    addLog(room, `${actor.name}: 山札から1枚引きました。`);
+    if (room.deck.length > 0) p.hand.push(room.deck.pop());
+    addLog(room, `✨ ${p.name} が【ブースト】を発動！山札から1枚引きました。`, 'skill');
+    room.turnPhase = 'main';
   } else if (skillId === 'fight') {
-    actor.silverCoins++;
-    addLog(room, `${actor.name}: 銀コインを1枚獲得しました。`);
+    p.silverCoins += 1;
+    addLog(room, `✨ ${p.name} が【ファイト】を発動！銀コインを獲得（コネクト点数3倍）。`, 'skill');
+    room.turnPhase = 'main';
   } else if (skillId === 'skip') {
-    addLog(room, `${actor.name}: スキップによりターンを終了します。`);
-    endTurn(room);
-    return 'ended';
-  } else if (skillId === 'bind' && target && target.goldCoins === 0) {
-    target.goldCoins++;
-    addLog(room, `${target.name} に金コインを置きました。4組オープンするまでアガれません。`);
-  } else if (skillId === 'shot' && target && target.score > 1) {
-    target.score--;
-    addLog(room, `${target.name} の持ち点が1点減少し、${target.score}点になりました。`);
-    if (room.players.some(p => p.score <= 0)) { finishGame(room); return 'ended'; }
-  } else if (skillId === 'trap' && target) {
-    target.brownCoins++;
-    addLog(room, `${target.name} に銅コインを1枚置きました。`);
-  } else if (skillId === 'change' && target && target.openPairs[pairIdx] && actor.openPairs[1]) {
-    const theirs = target.openPairs[pairIdx];
-    const mine = actor.openPairs[1];
-    target.openPairs[pairIdx] = mine;
-    actor.openPairs[1] = theirs;
-    addLog(room, `${actor.name} は ${target.name} のペアと自分の2組目のペアを交換しました。`);
-  } else if (skillId === 'break' && target && target.openPairs[pairIdx] && target.openPairs.length >= 3 && target.discardPile.length >= 2) {
-    const waiting = destroyPair(room, actorId, targetId, Number(pairIdx));
-    if (waiting) return 'waiting';
+    addLog(room, `✨ ${p.name} が【スキップ】を発動！捨て札を出さずに手番を終了しました。`, 'skill');
+    room.pendingSkill = null;
+    advanceTurn(room);
+    return true;
+  } else if (skillId === 'bind') {
+    const t = room.players[opts.targetId];
+    t.goldCoins += 1;
+    addLog(room, `✨ ${p.name} が ${t.name} に【バインド】を発動！金コインを置きました。`, 'skill');
+    room.turnPhase = 'main';
+  } else if (skillId === 'trap') {
+    const t = room.players[opts.targetId];
+    t.brownCoins += 1;
+    addLog(room, `✨ ${p.name} が ${t.name} に【トラップ】を発動！銅コインを置きました。`, 'skill');
+    room.turnPhase = 'main';
+  } else if (skillId === 'shot') {
+    const t = room.players[opts.targetId];
+    t.score -= 1;
+    addLog(room, `✨ ${p.name} が ${t.name} に【ショット】を発動！持ち点を1点減らしました。`, 'skill');
+    room.turnPhase = 'main';
+  } else if (skillId === 'change') {
+    const myIdx = opts.myPairIdx;
+    const t = room.players[opts.targetId];
+    const oppIdx = opts.pairIdx;
+    const myPair = p.openPairs[myIdx];
+    const oppPair = t.openPairs[oppIdx];
+    p.openPairs[myIdx] = oppPair;
+    t.openPairs[oppIdx] = myPair;
+    addLog(room, `✨ ${p.name} が【チェンジ】を発動！自分の${myIdx + 1}組目と ${t.name} の${oppIdx + 1}組目を交換しました。`, 'skill');
+    room.turnPhase = 'main';
+  } else if (skillId === 'drop') {
+    const tIdx = opts.targetId;
+    const t = room.players[tIdx];
+    const reqCount = Math.min(2, t.discardPile.length);
+    if (reqCount <= 0) {
+      room.turnPhase = 'main';
+      return false;
+    }
+    if (t.isCpu || !t.connected) {
+      const idxs = chooseDropGiveIndices(room, tIdx, playerIdx);
+      const taken = [];
+      for (let k = idxs.length - 1; k >= 0; k--) {
+        taken.unshift(t.discardPile.splice(idxs[k], 1)[0]);
+      }
+      p.hand.push(...taken);
+      addLog(room, `✨ ${p.name} が ${t.name} に【ドロップ】を発動！${t.name} の捨て札から${taken.length}枚を手札に加えました。`, 'skill');
+      room.turnPhase = 'main';
+    } else {
+      room.pendingDrop = { attackerId: playerIdx, targetId: tIdx, requiredCount: reqCount };
+      room.turnPhase = 'dropWait';
+      addLog(room, `✨ ${p.name} が ${t.name} に【ドロップ】を発動！${t.name} の選択待ちです。`, 'skill');
+    }
   }
-  if (room.status === 'playing') {
-    room.turnPhase = actor.isCpu ? 'cpu' : 'main';
-    updateViews(room);
-  }
-  return 'done';
+  return false;
 }
-function useCpuSkill(room, actorId) {
-  const actor = room.players[actorId];
-  const ids = skillOptions(room, actorId).filter(s => s.enabled).map(s => s.id);
-  if (!ids.length) return false;
-  const skillId = ids[Math.floor(Math.random() * ids.length)];
-  let target = null;
-  if (!['boost', 'skip', 'fight'].includes(skillId)) {
-    const list = availableTargets(room, actorId, skillId);
-    if (!list.length) return false;
-    target = list[Math.floor(Math.random() * list.length)];
-  }
-  let pairIdx = null;
-  if (skillId === 'change') pairIdx = Math.floor(Math.random() * target.openPairs.length);
-  if (skillId === 'break') pairIdx = Math.floor(Math.random() * target.openPairs.length);
-  return applySkill(room, actorId, skillId, target ? target.id : null, pairIdx);
+
+// ======================== CPU ターン実行 ========================
+
+function scheduleCpuIfNeeded(room) {
+  if (room.status !== 'playing' || room.pendingDrop) return;
+  const active = room.players[room.currentPlayerIndex];
+  if (!active || (!active.isCpu && active.connected)) return;
+
+  if (room.cpuTimer) clearTimeout(room.cpuTimer);
+  room.cpuTimer = setTimeout(() => runCpuStep(room), 420);
 }
-async function playCpuTurn(room) {
-  if (!room || room.status !== 'playing' || !room.players[room.currentPlayerIndex]?.isCpu || room.cpuBusy) return;
-  room.cpuBusy = true;
-  try {
-    const p = room.players[room.currentPlayerIndex];
-    room.turnPhase = 'cpu';
-    updateViews(room);
-    await pause(300);
-    if (room.status !== 'playing' || room.currentPlayerIndex !== p.id) return;
-    const catches = catchCandidates(room, p.id);
-    if (catches.length) {
-      const best = catches.reduce((a, b) => b.totalScore > a.totalScore ? b : a, catches[0]);
-      performCatch(room, p.id, best.id);
+
+function runCpuStep(room) {
+  if (room.status !== 'playing' || room.pendingDrop) return;
+  const cpuIdx = room.currentPlayerIndex;
+  const p = room.players[cpuIdx];
+  if (!p || (!p.isCpu && p.connected)) return;
+
+  if (room.turnPhase === 'drawChoice') {
+    const catchCands = getCatchCandidates(room, cpuIdx);
+    const bestCatch = chooseBestWinCandidate(room, cpuIdx, catchCands, true);
+    if (bestCatch) {
+      finishRoundWithWin(room, cpuIdx, 'キャッチ', bestCatch);
       return;
     }
-    if (!room.deck.length) {
-      addLog(room, '⚠ 山札が無くなったため仕切り直します。', 'important');
-      resetRound(room); room.currentPlayerIndex = 0; beginTurn(room); return;
+    if (room.deck.length === 0) {
+      advanceTurn(room);
+      return;
     }
     p.hand.push(room.deck.pop());
-    addLog(room, `${p.name}: 山札から1枚引きました。`);
-    updateViews(room);
-    await runCpuMain(room, p.id);
-  } finally {
-    room.cpuBusy = false;
+    addLog(room, `${p.name} がカードを1枚引きました。`);
+    room.turnPhase = 'main';
+    broadcastGame(room);
+    scheduleCpuIfNeeded(room);
+    return;
   }
-}
-function pause(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
-async function runCpuMain(room, playerId) {
-  const p = room.players[playerId];
-  while (room.status === 'playing' && room.currentPlayerIndex === playerId && p.isCpu) {
-    await pause(250);
-    if (room.status !== 'playing' || room.currentPlayerIndex !== playerId) return;
-    const required = p.goldCoins > 0 ? 4 : 3;
-    if (p.openPairs.length >= required) {
-      const options = connectCandidates(room, playerId);
-      if (options.length) {
-        const best = options.reduce((a, b) => b.totalScore > a.totalScore ? b : a, options[0]);
-        performConnect(room, playerId, best.id);
+
+  if (room.turnPhase === 'main') {
+    const connCands = getConnectCandidates(room, cpuIdx);
+    const bestConn = chooseBestWinCandidate(room, cpuIdx, connCands, false);
+    if (bestConn) {
+      finishRoundWithWin(room, cpuIdx, 'コネクト', bestConn);
+      return;
+    }
+
+    const bestOpen = chooseBestOpenCandidate(room, cpuIdx);
+    const maxOpen = p.goldCoins > 0 ? 4 : 3;
+    if (bestOpen && p.openPairs.length < maxOpen) {
+      // 既に3組オープン（金コインなし）で、手札でまだ役ができない場合は4組目を開けるか確認
+      const hi = Math.max(bestOpen.i, bestOpen.j);
+      const lo = Math.min(bestOpen.i, bestOpen.j);
+      const cHi = p.hand.splice(hi, 1)[0];
+      const cLo = p.hand.splice(lo, 1)[0];
+      p.openPairs.push([cLo, cHi]);
+      if (room.deck.length > 0) p.hand.push(room.deck.pop());
+      addLog(room, `${p.name} がペア [${cLo.suit}${cLo.rank}, ${cHi.suit}${cHi.rank}] をオープンしました。`);
+
+      if (p.openPairs.length === 2) {
+        room.turnPhase = 'skillChoice';
+        broadcastGame(room);
+        scheduleCpuIfNeeded(room);
         return;
       }
+      broadcastGame(room);
+      scheduleCpuIfNeeded(room);
+      return;
     }
-    const pairs = findAllPairsInHand(p.hand);
-    if (pairs.length) {
-      const result = performOpen(room, playerId, pairs[0][0], pairs[0][1]);
-      if (result === 'skill') {
-        await pause(200);
-        if (room.status !== 'playing' || room.currentPlayerIndex !== playerId) return;
-        const outcome = useCpuSkill(room, playerId);
-        if (outcome === 'waiting') return;
-        if (outcome === 'ended' || room.status !== 'playing' || room.currentPlayerIndex !== playerId) return;
-      }
-      continue;
+
+    if (p.hand.length <= 1) {
+      addLog(room, `${p.name} はパスしました。`);
+      advanceTurn(room);
+      return;
     }
-    break;
+
+    const dIdx = chooseBestDiscardIndex(room, cpuIdx);
+    const discarded = p.hand.splice(dIdx, 1)[0];
+    p.discardPile.push(discarded);
+    addLog(room, `${p.name} が ${discarded.suit}${discarded.rank} を捨てました。`);
+    advanceTurn(room);
+    return;
   }
-  if (room.status !== 'playing' || room.currentPlayerIndex !== playerId) return;
-  await pause(250);
-  if (p.hand.length <= 1) {
-    addLog(room, `${p.name}: 手札1枚以下のためパスしました。`);
-  } else {
-    const idx = Math.floor(Math.random() * p.hand.length);
-    const card = p.hand.splice(idx, 1)[0];
-    p.discardPile.push(card);
-    addLog(room, `${p.name}: ${cardLabel(card)} を捨てました。`);
+
+  if (room.turnPhase === 'skillChoice') {
+    const choice = chooseBestSkillAction(room, cpuIdx);
+    let advanced = false;
+    if (!choice) {
+      addLog(room, `${p.name} は特殊能力を使用しませんでした。`);
+      room.turnPhase = 'main';
+    } else {
+      advanced = Boolean(applySkillEffect(room, cpuIdx, choice.skillId, choice));
+    }
+    if (!advanced) {
+      broadcastGame(room);
+      scheduleCpuIfNeeded(room);
+    }
+    return;
   }
-  updateViews(room);
-  endTurn(room);
 }
-function performBreakDefense(room, targetId, order) {
-  const pending = room.pendingBreak;
-  if (!pending || pending.targetId !== targetId) return false;
-  const target = room.players[targetId];
-  const ordered = Number(order) === 1 ? [pending.pair[1], pending.pair[0]] : [pending.pair[0], pending.pair[1]];
-  target.discardPile.push(...ordered);
-  const drawn = target.discardPile.splice(0, Math.min(2, target.discardPile.length));
-  target.hand.push(...drawn);
-  addLog(room, `${target.name}: ブレイクされたペアを指定順に捨て札へ置き、古いカード${drawn.length}枚を引きました。`);
-  room.pendingBreak = null;
-  const actor = room.players[room.currentPlayerIndex];
-  room.turnPhase = actor.isCpu ? 'cpu' : 'main';
-  updateViews(room);
-  if (actor.isCpu) setTimeout(() => runCpuMain(room, actor.id), 100);
-  return true;
-}
+
+// ======================== Socket.IO イベント ========================
 
 io.on('connection', socket => {
-  socket.on('createRoom', data => {
-    const score = Math.max(1, Math.min(1000, Number.parseInt(data?.initialScore, 10) || 15));
-    const code = randomRoomCode();
+  socket.on('createRoom', ({ name, initialScore }) => {
+    const cleanName = String(name || 'プレイヤー1').trim().slice(0, 16) || 'プレイヤー1';
+    const initSc = Math.min(1000, Math.max(1, parseInt(initialScore, 10) || 17));
+    const code = makeRoomCode();
     const room = {
-      code, status: 'lobby', hostSocketId: socket.id, initialScore: score,
-      players: Array(4).fill(null), deck: [], roundCount: 0, currentPlayerIndex: 0,
-      turnPhase: 'wait', logs: [], pendingBreak: null, pendingSkill: null,
-      result: null, lastWinnerId: -1, isGameOver: false, cpuBusy: false,
-      lastWin: null, winSequence: 0
+      code,
+      hostIndex: 0,
+      initialScore: initSc,
+      status: 'lobby',
+      roundCount: 0,
+      deck: [],
+      currentPlayerIndex: 0,
+      turnPhase: 'drawChoice',
+      pendingSkill: null,
+      pendingDrop: null,
+      lastWin: null,
+      logs: [],
+      cpuTimer: null,
+      players: [
+        { name: cleanName, socketId: socket.id, isCpu: false, connected: true, score: initSc, hand: [], openPairs: [], discardPile: [], goldCoins: 0, silverCoins: 0, brownCoins: 0 },
+        null, null, null
+      ]
     };
-    room.players[0] = addHumanPlayer(0, safeName(data?.name, 'プレイヤー1'), socket.id);
     rooms.set(code, room);
-    socket.join(`room:${code}`);
-    socket.data.roomCode = code;
-    socket.emit('joinedRoom', { code, seatId: 0 });
-    updateLobby(room);
-    notify(socket, `部屋 ${code} を作成しました。参加者が入ったらゲームを開始してください。`);
+    socketToRoom.set(socket.id, { code, playerIndex: 0 });
+    socket.emit('joinedRoom', { code, playerIndex: 0 });
+    socket.emit('notice', { message: '部屋を作成しました。参加者が入ったらゲームを開始してください。' });
+    broadcastLobby(room);
   });
 
-  socket.on('joinRoom', data => {
-    const code = String(data?.code || '').trim().toUpperCase();
-    const room = rooms.get(code);
-    if (!room) return notify(socket, '部屋コードが見つかりません。', true);
-    if (room.status !== 'lobby') return notify(socket, 'この部屋ではすでにゲームが始まっています。', true);
-    const seatId = room.players.findIndex(p => !p);
-    if (seatId < 0) return notify(socket, 'この部屋は満員です。', true);
-    room.players[seatId] = addHumanPlayer(seatId, safeName(data?.name, `プレイヤー${seatId + 1}`), socket.id);
-    socket.join(`room:${code}`);
-    socket.data.roomCode = code;
-    socket.emit('joinedRoom', { code, seatId });
-    notify(socket, `部屋 ${code} に参加しました。ホストがゲームを開始するまでお待ちください。`);
-    updateLobby(room);
+  socket.on('joinRoom', ({ name, code }) => {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    const room = rooms.get(cleanCode);
+    if (!room) {
+      socket.emit('notice', { message: '部屋が見つかりませんでした。', isError: true });
+      return;
+    }
+    const cleanName = String(name || 'プレイヤー').trim().slice(0, 16) || 'プレイヤー';
+    if (room.status === 'lobby') {
+      const emptyIdx = room.players.findIndex(p => p === null);
+      if (emptyIdx === -1) {
+        socket.emit('notice', { message: '部屋が満員です。', isError: true });
+        return;
+      }
+      room.players[emptyIdx] = {
+        name: cleanName, socketId: socket.id, isCpu: false, connected: true,
+        score: room.initialScore, hand: [], openPairs: [], discardPile: [], goldCoins: 0, silverCoins: 0, brownCoins: 0
+      };
+      socketToRoom.set(socket.id, { code: cleanCode, playerIndex: emptyIdx });
+      socket.emit('joinedRoom', { code: cleanCode, playerIndex: emptyIdx });
+      broadcastLobby(room);
+    } else {
+      // 切断中の席への再参加サポート
+      const discIdx = room.players.findIndex(p => p && !p.isCpu && !p.connected && p.name === cleanName);
+      if (discIdx !== -1) {
+        room.players[discIdx].socketId = socket.id;
+        room.players[discIdx].connected = true;
+        socketToRoom.set(socket.id, { code: cleanCode, playerIndex: discIdx });
+        socket.emit('joinedRoom', { code: cleanCode, playerIndex: discIdx });
+        broadcastGame(room);
+        return;
+      }
+      socket.emit('notice', { message: 'ゲームは既に開始されています。', isError: true });
+    }
   });
 
   socket.on('startGame', () => {
-    const { room, player } = getRoomForSocket(socket);
-    if (!room || !player) return notify(socket, '先に部屋を作成または参加してください。', true);
-    if (room.status !== 'lobby') return notify(socket, 'ゲームはすでに始まっています。', true);
-    if (socket.id !== room.hostSocketId) return notify(socket, 'ゲームを開始できるのはホストだけです。', true);
-    startGame(room);
-    updateViews(room);
+    const info = socketToRoom.get(socket.id);
+    if (!info) return;
+    const room = rooms.get(info.code);
+    if (!room || room.status !== 'lobby' || info.playerIndex !== room.hostIndex) return;
+
+    for (let i = 0; i < 4; i++) {
+      if (!room.players[i]) {
+        room.players[i] = {
+          name: `CPU ${i + 1}`, socketId: null, isCpu: true, connected: false,
+          score: room.initialScore, hand: [], openPairs: [], discardPile: [], goldCoins: 0, silverCoins: 0, brownCoins: 0
+        };
+      }
+    }
+    room.status = 'playing';
+    startNewRound(room, Math.floor(Math.random() * 4));
   });
 
-  socket.on('action', action => {
-    const { room, player } = getRoomForSocket(socket);
-    if (!room || !player) return notify(socket, '部屋情報が見つかりません。ページを再読み込みしてください。', true);
-    if (room.status !== 'playing') return notify(socket, '現在ゲーム中ではありません。', true);
-    const type = String(action?.type || '');
-    const current = room.players[room.currentPlayerIndex];
-    const isTurnPlayer = current && current.id === player.id;
+  socket.on('action', payload => {
+    const info = socketToRoom.get(socket.id);
+    if (!info) return;
+    const room = rooms.get(info.code);
+    if (!room || room.status !== 'playing') return;
 
-    if (type === 'breakDefense') {
-      if (!room.pendingBreak || room.pendingBreak.targetId !== player.id) return notify(socket, 'ブレイク対応の対象ではありません。', true);
-      if (!performBreakDefense(room, player.id, action.order)) return notify(socket, 'ブレイク対応に失敗しました。', true);
-      return;
-    }
-    if (!isTurnPlayer || player.isCpu) return notify(socket, '現在はあなたの手番ではありません。', true);
+    const pIdx = info.playerIndex;
+    const p = room.players[pIdx];
+    const type = payload?.type;
 
-    if (type === 'draw') {
-      if (room.turnPhase !== 'drawChoice') return notify(socket, '今はドローを選べません。', true);
-      drawForHuman(room, player.id);
-      return;
-    }
-    if (type === 'catch') {
-      if (room.turnPhase !== 'drawChoice') return notify(socket, '今はキャッチできません。', true);
-      if (!performCatch(room, player.id, action.candidateId)) return notify(socket, 'キャッチ候補が変わりました。画面を確認してください。', true);
-      updateViews(room);
-      return;
-    }
-    if (type === 'open') {
-      if (room.turnPhase !== 'main') return notify(socket, '今はオープンできません。', true);
-      if (!performOpen(room, player.id, action.i, action.j)) return notify(socket, 'その2枚ではペアを作れません。', true);
-      return;
-    }
-    if (type === 'connect') {
-      if (room.turnPhase !== 'main') return notify(socket, '今はコネクトできません。', true);
-      if (!performConnect(room, player.id, action.candidateId)) return notify(socket, 'コネクト候補が変わりました。画面を確認してください。', true);
-      updateViews(room);
-      return;
-    }
-    if (type === 'discard') {
-      if (room.turnPhase !== 'main') return notify(socket, '今は捨て札にできません。', true);
-      const index = Number(action.index);
-      if (!Number.isInteger(index) || player.hand.length <= 1 || !player.hand[index]) return notify(socket, 'そのカードは捨てられません。', true);
-      const card = player.hand.splice(index, 1)[0];
-      player.discardPile.push(card);
-      addLog(room, `${player.name}: ${cardLabel(card)} を捨てました。`);
-      endTurn(room);
-      return;
-    }
-    if (type === 'pass') {
-      if (room.turnPhase !== 'main' || player.hand.length > 1) return notify(socket, '手札が1枚以下の場合だけパスできます。', true);
-      addLog(room, `${player.name}: 手札1枚以下のためパスしました。`);
-      endTurn(room);
-      return;
-    }
-    if (type === 'skipSkill') {
-      if (room.turnPhase !== 'skillChoice') return notify(socket, '今は特殊能力を選べません。', true);
-      addLog(room, `${player.name}: 特殊能力を使用しませんでした。`);
+    if (type === 'dropGive' && room.pendingDrop && room.pendingDrop.targetId === pIdx) {
+      const reqCount = Math.min(room.pendingDrop.requiredCount, p.discardPile.length);
+      const raw = Array.isArray(payload.indices) ? payload.indices.map(Number) : [];
+      const uniq = [...new Set(raw)].filter(idx => Number.isInteger(idx) && idx >= 0 && idx < p.discardPile.length);
+      if (uniq.length !== reqCount) return;
+      uniq.sort((a, b) => a - b);
+      const attacker = room.players[room.pendingDrop.attackerId];
+      const taken = [];
+      for (let k = uniq.length - 1; k >= 0; k--) {
+        taken.unshift(p.discardPile.splice(uniq[k], 1)[0]);
+      }
+      attacker.hand.push(...taken);
+      addLog(room, `${p.name} が捨て札から${taken.length}枚を選び、${attacker.name} の手札に加えました。`);
+      room.pendingDrop = null;
       room.turnPhase = 'main';
-      updateViews(room);
+      broadcastGame(room);
+      scheduleCpuIfNeeded(room);
       return;
     }
-    if (type === 'chooseSkill') {
-      if (room.turnPhase !== 'skillChoice') return notify(socket, '今は特殊能力を選べません。', true);
-      const skillId = String(action.skillId || '');
-      const option = skillOptions(room, player.id).find(s => s.id === skillId && s.enabled);
-      if (!option) return notify(socket, 'その特殊能力は現在使用できません。', true);
-      if (['boost', 'skip', 'fight'].includes(skillId)) {
-        applySkill(room, player.id, skillId);
+
+    if (room.currentPlayerIndex !== pIdx || room.pendingDrop) return;
+
+    if (type === 'draw' && room.turnPhase === 'drawChoice') {
+      if (room.deck.length === 0) {
+        advanceTurn(room);
         return;
       }
-      room.pendingSkill = { actorId: player.id, skillId, stage: 'target', targetId: null };
-      room.turnPhase = 'skillTarget';
-      updateViews(room);
+      p.hand.push(room.deck.pop());
+      addLog(room, `${p.name} がカードを1枚引きました。`);
+      room.turnPhase = 'main';
+      broadcastGame(room);
       return;
     }
-    if (type === 'cancelSkillSelection') {
-      if (!['skillTarget', 'skillPair'].includes(room.turnPhase) || !room.pendingSkill || room.pendingSkill.actorId !== player.id) return notify(socket, '特殊能力の選択を戻せません。', true);
+
+    if (type === 'catch' && room.turnPhase === 'drawChoice') {
+      const cands = getCatchCandidates(room, pIdx);
+      const chosen = cands.find(c => c.id === payload.candidateId);
+      if (chosen) finishRoundWithWin(room, pIdx, 'キャッチ', chosen);
+      return;
+    }
+
+    if (type === 'connect' && room.turnPhase === 'main') {
+      const cands = getConnectCandidates(room, pIdx);
+      const chosen = cands.find(c => c.id === payload.candidateId);
+      if (chosen) finishRoundWithWin(room, pIdx, 'コネクト', chosen);
+      return;
+    }
+
+    if (type === 'open' && room.turnPhase === 'main') {
+      const i = Number(payload.i);
+      const j = Number(payload.j);
+      if (!Number.isInteger(i) || !Number.isInteger(j) || i === j || i < 0 || j < 0 || i >= p.hand.length || j >= p.hand.length) return;
+      if (p.openPairs.length >= 4 || !isPair(p.hand[i], p.hand[j])) return;
+      const hi = Math.max(i, j);
+      const lo = Math.min(i, j);
+      const cHi = p.hand.splice(hi, 1)[0];
+      const cLo = p.hand.splice(lo, 1)[0];
+      p.openPairs.push([cLo, cHi]);
+      if (room.deck.length > 0) p.hand.push(room.deck.pop());
+      addLog(room, `${p.name} がペア [${cLo.suit}${cLo.rank}, ${cHi.suit}${cHi.rank}] をオープンしました。`);
+      if (p.openPairs.length === 2) room.turnPhase = 'skillChoice';
+      broadcastGame(room);
+      return;
+    }
+
+    if (type === 'discard' && room.turnPhase === 'main') {
+      const idx = Number(payload.index);
+      if (p.hand.length <= 1 || !Number.isInteger(idx) || idx < 0 || idx >= p.hand.length) return;
+      const card = p.hand.splice(idx, 1)[0];
+      p.discardPile.push(card);
+      addLog(room, `${p.name} が ${card.suit}${card.rank} を捨てました。`);
+      advanceTurn(room);
+      return;
+    }
+
+    if (type === 'pass' && room.turnPhase === 'main' && p.hand.length <= 1) {
+      addLog(room, `${p.name} はパスしました。`);
+      advanceTurn(room);
+      return;
+    }
+
+    if (type === 'skipSkill' && room.turnPhase === 'skillChoice') {
+      addLog(room, `${p.name} は特殊能力を使用しませんでした。`);
+      room.turnPhase = 'main';
+      broadcastGame(room);
+      return;
+    }
+
+    if (type === 'cancelSkillSelection' && ['skillMyPair', 'skillTarget', 'skillPair'].includes(room.turnPhase)) {
       room.pendingSkill = null;
       room.turnPhase = 'skillChoice';
-      updateViews(room);
+      broadcastGame(room);
       return;
     }
-    if (type === 'skillTarget') {
-      if (room.turnPhase !== 'skillTarget' || !room.pendingSkill || room.pendingSkill.actorId !== player.id) return notify(socket, '対象を選ぶ段階ではありません。', true);
-      const targetId = Number(action.targetId);
-      if (!availableTargets(room, player.id, room.pendingSkill.skillId).some(p => p.id === targetId)) return notify(socket, 'その相手は対象にできません。', true);
-      const skillId = room.pendingSkill.skillId;
-      if (skillId === 'change' || skillId === 'break') {
-        room.pendingSkill.targetId = targetId;
-        room.pendingSkill.stage = 'pair';
-        room.turnPhase = 'skillPair';
-        updateViews(room);
+
+    if (type === 'chooseSkill' && room.turnPhase === 'skillChoice') {
+      const skillId = payload.skillId;
+      const opt = getSkillOptionsForClient(room, pIdx).find(s => s.id === skillId && s.enabled);
+      if (!opt) return;
+      if (['boost', 'fight', 'skip'].includes(skillId)) {
+        const advanced = Boolean(applySkillEffect(room, pIdx, skillId));
+        if (!advanced) broadcastGame(room);
+      } else if (skillId === 'change') {
+        room.pendingSkill = { skillId };
+        room.turnPhase = 'skillMyPair';
+        broadcastGame(room);
       } else {
-        applySkill(room, player.id, skillId, targetId);
+        room.pendingSkill = { skillId };
+        room.turnPhase = 'skillTarget';
+        broadcastGame(room);
       }
       return;
     }
-    if (type === 'skillPair') {
-      if (room.turnPhase !== 'skillPair' || !room.pendingSkill || room.pendingSkill.actorId !== player.id) return notify(socket, 'ペアを選ぶ段階ではありません。', true);
-      const { skillId, targetId } = room.pendingSkill;
-      const target = room.players[targetId];
-      const pairIdx = Number(action.pairIdx);
-      if (!target || !Number.isInteger(pairIdx) || !target.openPairs[pairIdx]) return notify(socket, 'そのペアは選べません。', true);
-      if (skillId === 'break' && (target.openPairs.length < 3 || target.discardPile.length < 2)) return notify(socket, 'ブレイクの条件を満たしていません。', true);
-      applySkill(room, player.id, skillId, targetId, pairIdx);
+
+    if (type === 'skillMyPair' && room.turnPhase === 'skillMyPair' && room.pendingSkill?.skillId === 'change') {
+      const myIdx = Number(payload.myPairIdx);
+      if (!Number.isInteger(myIdx) || myIdx < 0 || myIdx >= p.openPairs.length) return;
+      room.pendingSkill.myPairIdx = myIdx;
+      room.turnPhase = 'skillTarget';
+      broadcastGame(room);
       return;
     }
-    notify(socket, '不明な操作です。', true);
+
+    if (type === 'skillTarget' && room.turnPhase === 'skillTarget' && room.pendingSkill) {
+      const targetId = Number(payload.targetId);
+      if (!Number.isInteger(targetId) || targetId < 0 || targetId >= 4 || targetId === pIdx) return;
+      const sid = room.pendingSkill.skillId;
+      const target = room.players[targetId];
+      if (sid === 'bind' && target.goldCoins > 0) return;
+      if (sid === 'trap' && target.brownCoins > 0) return;
+      if (sid === 'shot' && target.score < 2) return;
+      if (sid === 'drop' && target.discardPile.length < 1) return;
+      if (sid === 'change' && target.openPairs.length < 1) return;
+
+      if (['bind', 'trap', 'shot', 'drop'].includes(sid)) {
+        applySkillEffect(room, pIdx, sid, { targetId });
+        room.pendingSkill = null;
+        broadcastGame(room);
+      } else {
+        room.pendingSkill.targetId = targetId;
+        room.turnPhase = 'skillPair';
+        broadcastGame(room);
+      }
+      return;
+    }
+
+    if (type === 'skillPair' && room.turnPhase === 'skillPair' && room.pendingSkill) {
+      const pairIdx = Number(payload.pairIdx);
+      const target = room.players[room.pendingSkill.targetId];
+      if (!target || !Number.isInteger(pairIdx) || pairIdx < 0 || pairIdx >= target.openPairs.length) return;
+      applySkillEffect(room, pIdx, room.pendingSkill.skillId, {
+        targetId: room.pendingSkill.targetId,
+        pairIdx,
+        myPairIdx: room.pendingSkill.myPairIdx
+      });
+      room.pendingSkill = null;
+      broadcastGame(room);
+      return;
+    }
+
   });
 
   socket.on('disconnect', () => {
-    const { room, player } = getRoomForSocket(socket);
-    if (!room || !player) return;
-    if (room.status === 'lobby') {
-      room.players[player.id] = null;
-      if (room.hostSocketId === socket.id) {
-        const nextHost = room.players.find(p => p && p.socketId);
-        room.hostSocketId = nextHost ? nextHost.socketId : null;
+    const info = socketToRoom.get(socket.id);
+    if (!info) return;
+    socketToRoom.delete(socket.id);
+    const room = rooms.get(info.code);
+    if (!room) return;
+    const p = room.players[info.playerIndex];
+    if (!p) return;
+    p.connected = false;
+    p.socketId = null;
+    if (room.status === 'playing') {
+      addLog(room, `${p.name} が切断したため、CPUが代行します。`);
+      if (room.pendingDrop && room.pendingDrop.targetId === info.playerIndex) {
+        const attacker = room.players[room.pendingDrop.attackerId];
+        if (p.discardPile.length > 0 && attacker) {
+          const idxs = chooseDropGiveIndices(room, info.playerIndex, room.pendingDrop.attackerId);
+          const taken = [];
+          for (let k = idxs.length - 1; k >= 0; k--) {
+            taken.unshift(p.discardPile.splice(idxs[k], 1)[0]);
+          }
+          attacker.hand.push(...taken);
+        }
+        room.pendingDrop = null;
+        room.turnPhase = 'main';
       }
-      if (!room.players.some(p => p && p.socketId)) rooms.delete(room.code);
-      else updateLobby(room);
-      return;
+      broadcastGame(room);
+      scheduleCpuIfNeeded(room);
     }
-    player.socketId = null;
-    player.isCpu = true;
-    player.name = `${player.name}（CPU代行）`;
-    addLog(room, `${player.name} が切断したため、以後CPUが操作します。`, 'important');
-    if (room.hostSocketId === socket.id) {
-      const nextHost = room.players.find(p => p && p.socketId);
-      room.hostSocketId = nextHost ? nextHost.socketId : null;
-    }
-    if (room.pendingBreak && room.pendingBreak.targetId === player.id) {
-      performBreakDefense(room, player.id, 0);
-    } else if (room.currentPlayerIndex === player.id && !room.cpuBusy) {
-      if (room.turnPhase === 'drawChoice' || room.turnPhase === 'cpu') {
-        room.turnPhase = 'cpu';
-        setTimeout(() => playCpuTurn(room), 100);
-      } else if (['main', 'skillChoice', 'skillTarget', 'skillPair'].includes(room.turnPhase)) {
-        room.pendingSkill = null;
-        room.turnPhase = 'cpu';
-        setTimeout(() => runCpuMain(room, player.id), 100);
-      }
-    }
-    updateViews(room);
   });
 });
 
 server.listen(PORT, () => {
-  console.log(`キャッチ＆コネクト online server listening on ${PORT}`);
+  console.log(`Catch & Connect server running on http://localhost:${PORT}`);
 });

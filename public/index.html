@@ -34,7 +34,6 @@ h3 { margin:0; font-size:15px; }
 .seat strong { display:block; margin-bottom:4px; }
 #topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
 #turnline { color:var(--gold); font-weight:800; }
-/* ゲーム情報：通常表示は縦積み、スマホの横向きでは左右2カラム */
 #game-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; align-items:start; }
 #players { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; min-width:0; }
 #game-sidebar { display:flex; flex-direction:column; gap:10px; min-width:0; }
@@ -79,7 +78,6 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
 .log-skill { color:#80deea; font-weight:800; }
 #result-list { line-height:1.9; }
 
-/* 特殊能力の発動演出 */
 .skill-toast {
   position:fixed; inset:0; z-index:1500; display:flex; align-items:center; justify-content:center;
   padding:18px; background:rgba(0,0,0,0); pointer-events:none; opacity:0;
@@ -100,7 +98,6 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
   .skill-toast, .skill-toast-card { transition:none; }
 }
 
-/* アガリ結果と4組・8枚の完成形を表示するパネル */
 .win-toast {
   position:fixed; inset:0; z-index:1600; display:none; align-items:center; justify-content:center;
   padding:12px; background:rgba(0,0,0,.76); pointer-events:auto;
@@ -130,7 +127,6 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
 }
 @media (prefers-reduced-motion: reduce) { .win-toast-card { transition:none; } }
 
-/* いつでも開けるルールブック */
 .rules-fab { position:fixed; right:14px; bottom:max(14px, env(safe-area-inset-bottom)); z-index:900; background:#ff9800; color:#fff; border:2px solid rgba(255,255,255,.8); border-radius:999px; padding:11px 16px; box-shadow:0 3px 14px #0008; font-size:14px; }
 .rules-modal { display:none; position:fixed; inset:0; z-index:1200; padding:12px; background:rgba(0,0,0,.78); align-items:center; justify-content:center; }
 .rules-modal.open { display:flex; }
@@ -168,7 +164,6 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
  .panel { padding:9px; margin-bottom:8px; }
 }
 
-/* スマホ縦向き：4人の盤面を2列×2段で画面いっぱいに表示。各盤面はオープン領域が上、捨て札が下。 */
 @media (max-width:700px) and (orientation:portrait) {
  body { padding:5px; }
  body.game-screen-active h1 { display:none; }
@@ -219,11 +214,10 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
  button.open-hand-btn { padding:4px 5px; font-size:9px; line-height:1.2; }
  .hand-open-empty { font-size:9px; }
  #actions { margin-top:0; }
- #actions h2, #break-panel h2, #result-panel h2, #log-panel h2 { font-size:15px; }
+ #actions h2, #drop-panel h2, #result-panel h2, #log-panel h2 { font-size:15px; }
  #log-box { max-height:180px; font-size:11px; }
 }
 
-/* スマホ横向き：左にプレイヤー4人、右にコマンドとログ */
 @media (max-width:900px) and (orientation:landscape) {
  body { padding:4px; }
  body.game-screen-active h1 { display:none; }
@@ -231,7 +225,6 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
  body.game-screen-active .rules-fab { position:static; inset:auto; z-index:auto; margin-left:auto; align-self:center; padding:5px 6px; font-size:10px; box-shadow:none; }
  #topbar { padding:6px 8px; margin-bottom:6px; gap:6px; font-size:12px; }
  #game-layout {
-   /* コマンド欄を必要最小限にし、プレイヤー情報の表示面積を広げる */
    grid-template-columns:minmax(0,4.4fr) minmax(140px,.75fr);
    gap:6px;
    align-items:stretch;
@@ -253,11 +246,11 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
  .open-pair { margin:0 1px 1px 0; padding:1px; }
  .win-opportunity-notice { margin:4px 0; padding:5px; font-size:10px; }
  #game-sidebar { gap:5px; max-height:calc(100dvh - 60px); overflow-y:auto; overscroll-behavior:contain; }
- #actions, #break-panel, #result-panel, #log-panel { padding:7px; margin:0; }
+ #actions, #drop-panel, #result-panel, #log-panel { padding:7px; margin:0; }
  #actions { flex:1 0 auto; }
- #actions h2, #break-panel h2, #result-panel h2, #log-panel h2 { font-size:13px; margin-bottom:5px; }
+ #actions h2, #drop-panel h2, #result-panel h2, #log-panel h2 { font-size:13px; margin-bottom:5px; }
  .action-list { flex-direction:column; align-items:stretch; gap:4px; }
- .action-list button, #break-panel button {
+ .action-list button, #drop-panel button {
    width:100%; max-width:100%; padding:6px 5px; font-size:10px;
    white-space:normal; overflow-wrap:anywhere; text-align:center;
  }
@@ -279,7 +272,7 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
         <h3>部屋を作る</h3>
         <p class="muted">あなたがホストになります。参加者がそろったらゲームを開始してください。</p>
         <label class="field">プレイヤー名<input id="create-name" maxlength="16" value="プレイヤー1"></label>
-        <label class="field" style="margin-top:8px">初期持ち点<input id="initial-score" type="number" min="1" max="1000" value="15"></label>
+        <label class="field" style="margin-top:8px">初期持ち点<input id="initial-score" type="number" min="1" max="1000" value="17"></label>
         <button class="primary" id="create-btn" style="margin-top:10px;width:100%">部屋を作る</button>
       </div>
       <div class="panel" style="margin:0;background:rgba(255,255,255,.05)">
@@ -310,7 +303,7 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
       <div id="players"></div>
       <div id="game-sidebar">
         <section id="actions" class="panel"><h2>あなたの操作</h2><div id="action-content" class="action-list"></div></section>
-        <section id="break-panel" class="panel" hidden></section>
+        <section id="drop-panel" class="panel" hidden></section>
         <section id="result-panel" class="panel" hidden><h2>ゲーム終了</h2><div id="result-list"></div></section>
         <section id="log-panel" class="panel"><h2>ゲームログ</h2><div id="log-box"></div></section>
       </div>
@@ -374,8 +367,8 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
         <thead><tr><th>コイン</th><th>効果</th></tr></thead>
         <tbody>
           <tr><td><strong>金コイン 🥇</strong></td><td>持っているプレイヤーは、ペアを4組場にオープンしていないとアガれません。既に金コインを持つ相手にはバインドを使えません。</td></tr>
-          <tr><td><strong>銀コイン ⚪</strong></td><td>持っているプレイヤーは、コネクト時の役の合計点が2倍になります。</td></tr>
-          <tr><td><strong>銅コイン 🟤</strong></td><td>他のプレイヤーがアガったとき、勝者以外は銅コイン1枚につき追加で2点を失います。</td></tr>
+          <tr><td><strong>銀コイン ⚪</strong></td><td>持っているプレイヤーは、コネクト時の役の合計点が<strong>3倍</strong>になります（キャッチ時は通常通り）。</td></tr>
+          <tr><td><strong>銅コイン 🟤</strong></td><td>他のプレイヤーがアガったとき、勝者以外は銅コイン1枚につき追加で2点を失います。既に銅コインを持つ相手にはトラップを使えません（重複不可）。</td></tr>
         </tbody>
       </table></div>
       <p>コインの効果はラウンド終了時に清算され、次のラウンドにコインは持ち越されません。</p>
@@ -386,12 +379,12 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
         <thead><tr><th>能力</th><th>効果</th></tr></thead>
         <tbody>
           <tr><td><strong>ブースト</strong></td><td>山札からカードを1枚引く。</td></tr>
-          <tr><td><strong>ファイト</strong></td><td>銀コインを1枚得る。銀コインを持っている間、コネクトの点数が2倍。</td></tr>
-          <tr><td><strong>チェンジ</strong></td><td>相手の公開ペア1組と、自分の2組目のペアを交換する。</td></tr>
-          <tr><td><strong>スキップ</strong></td><td>自分のターンを終了し、次のプレイヤーに手番を移す。</td></tr>
-          <tr><td><strong>ブレイク</strong></td><td>ペアを3組以上オープンし、捨て札が2枚以上ある相手のペア1組を破壊する。対象は破壊された2枚を捨て札に置く順番を選び、捨て札の最も古いカードを2枚引く。</td></tr>
+          <tr><td><strong>ファイト</strong></td><td>銀コインを1枚得る。銀コインを持っている間、コネクト時の点数が<strong>3倍</strong>になる。</td></tr>
+          <tr><td><strong>チェンジ</strong></td><td>相手の公開ペア1組と、<strong>自分の公開ペア1組（1組目・2組目どちらでも可）</strong>を交換する。</td></tr>
+          <tr><td><strong>スキップ</strong></td><td>捨て札置き場にカードを捨てずに、そのまま手番を終了する。</td></tr>
+          <tr><td><strong>ドロップ</strong></td><td>相手プレイヤー1人を指定する。指定されたプレイヤーは自身の捨て札置き場からカードを2枚選び（1枚しかないなら1枚）、発動者の手札に加えさせる。</td></tr>
           <tr><td><strong>バインド</strong></td><td>金コインを持っていない相手1人に金コインを置く。</td></tr>
-          <tr><td><strong>トラップ</strong></td><td>相手1人に銅コインを1枚置く。</td></tr>
+          <tr><td><strong>トラップ</strong></td><td><strong>銅コインを持っていない相手1人</strong>に銅コインを1枚置く（重複不可）。</td></tr>
           <tr><td><strong>ショット</strong></td><td>持ち点が2点以上の相手1人の持ち点を1点減らす。</td></tr>
         </tbody>
       </table></div>
@@ -420,7 +413,7 @@ button.open-hand-btn { padding:7px 9px; font-size:12px; background:#2196f3; colo
 
       <h3>7. ダメージとゲーム終了</h3>
       <ul>
-        <li><strong>獲得点数：</strong>成立した役の合計点。コネクト時に銀コインを持っていれば2倍。</li>
+        <li><strong>獲得点数：</strong>成立した役の合計点。コネクト時に銀コインを持っていれば<strong>3倍</strong>。</li>
         <li><strong>キャッチ：</strong>振り込んだ相手1人が、獲得点数の3倍のダメージを受けます。</li>
         <li><strong>コネクト：</strong>自分以外の全員が、獲得点数と同じダメージを受けます。</li>
         <li><strong>トラップ精算：</strong>勝者以外は、銅コイン1枚につき追加で2点を失います。</li>
@@ -471,26 +464,27 @@ function tell(message, isError=false) {
 }
 function act(type, extra={}) { socket.emit('action', { type, ...extra }); }
 function cardLabel(c) { return c ? `${c.suit}${c.rank}` : ''; }
-function cardHtml(c, discardIndex = null) {
+function cardHtml(c, handIndex = null, handMode = null) {
   if (!c) return '';
   const red = c.suit.includes('❤️') || c.suit.includes('♦️');
-  const canClickToDiscard = Number.isInteger(discardIndex) && discardIndex >= 0;
-  const interactiveAttrs = canClickToDiscard
-    ? ` data-discard-index="${discardIndex}" role="button" tabindex="0" aria-label="${escapeHtml(cardLabel(c))}を捨てる" title="クリックしてこのカードを捨てる"`
+  const isInteractive = Number.isInteger(handIndex) && handIndex >= 0 && handMode === 'discard';
+  const cls = handMode === 'discard' ? ' hand-discardable' : '';
+  const actionLabel = 'を捨てる';
+  const interactiveAttrs = isInteractive
+    ? ` data-hand-index="${handIndex}" data-hand-mode="${handMode}" role="button" tabindex="0" aria-label="${escapeHtml(cardLabel(c))}${actionLabel}" title="クリックして${actionLabel}"`
     : '';
-  return `<div class="card ${red?'red':''}${canClickToDiscard?' hand-discardable':''}"${interactiveAttrs}><span>${escapeHtml(c.suit)}</span><span>${escapeHtml(c.rank)}</span></div>`;
+  return `<div class="card ${red?'red':''}${cls}"${interactiveAttrs}><span>${escapeHtml(c.suit)}</span><span>${escapeHtml(c.rank)}</span></div>`;
 }
 function pairHtml(pair) { return `<div class="open-pair">${pair.map(card => cardHtml(card)).join('')}</div>`; }
 function formatPairs(pairs) { return (pairs || []).map(p => `[${cardLabel(p[0])}, ${cardLabel(p[1])}]`).join(' '); }
 let currentScreen = 'home';
 
-// ログに追加された特殊能力の使用記録を検出し、全プレイヤーの画面に演出する。
 let eventLogSnapshot = null;
 let eventLogRound = null;
 let skillToastTimer = null;
 let lastWinSeenId = null;
 function logSignature(entry) {
-  return `${entry?.type || ''}\\u0000${entry?.text || ''}`;
+  return `${entry?.type || ''}\u0000${entry?.text || ''}`;
 }
 function getNewLogEntries(state) {
   const logs = Array.isArray(state.logs) ? state.logs : [];
@@ -506,7 +500,6 @@ function getNewLogEntries(state) {
   if (samePrefix) {
     start = eventLogSnapshot.length;
   } else {
-    // ログが一定件数で切り詰められる場合も、直前ログとの重なりから追加分を探す。
     const maxOverlap = Math.min(eventLogSnapshot.length, current.length);
     let overlap = 0;
     for (let size = maxOverlap; size > 0; size--) {
@@ -527,7 +520,7 @@ function getNewLogEntries(state) {
 function showSkillToast(entry) {
   const toast = $('skill-toast');
   const text = String(entry?.text || '特殊能力が使用されました。');
-  const skills = ['ブースト','ファイト','チェンジ','スキップ','ブレイク','バインド','トラップ','ショット'];
+  const skills = ['ブースト','ファイト','チェンジ','スキップ','ドロップ','バインド','トラップ','ショット'];
   const skillName = skills.find(name => text.includes(name));
   $('skill-toast-name').textContent = skillName ? `${skillName} 発動！` : '特殊能力発動！';
   $('skill-toast-detail').textContent = text;
@@ -537,7 +530,7 @@ function showSkillToast(entry) {
   skillToastTimer = setTimeout(() => {
     toast.classList.remove('show');
     toast.setAttribute('aria-hidden', 'true');
-  }, 2100);
+  }, 1200);
 }
 function showWinToast(result) {
   const yakuText = Array.isArray(result.yakuList) && result.yakuList.length
@@ -576,7 +569,6 @@ function renderEventEffects(state) {
   const added = getNewLogEntries(state);
   const skillEntry = added.filter(entry => entry?.type === 'skill').at(-1);
   if (skillEntry) showSkillToast(skillEntry);
-  // idを記憶し、同じアガリ情報を含む後続のgameStateで演出を繰り返さない。
   const win = state.lastWin;
   if (win && win.id !== lastWinSeenId) {
     lastWinSeenId = win.id;
@@ -588,13 +580,11 @@ function showScreen(screen) {
   $('home').hidden = screen !== 'home';
   $('lobby').hidden = screen !== 'lobby';
   $('game').hidden = screen !== 'game';
-  // 部屋作成時の案内はゲーム開始後には不要なので、ゲーム画面へ移る時に消す。
   if (enteringGame && $('notice').textContent.includes('参加者が入ったらゲームを開始してください。')) {
     tell('');
   }
   currentScreen = screen;
   document.body.classList.toggle('game-screen-active', screen === 'game');
-  // ゲーム中はルールブックをトップバー内に置き、スマホ画面の下部をふさがない。
   if (screen === 'game') $('topbar').appendChild($('open-rules'));
   else document.body.appendChild($('open-rules'));
 }
@@ -615,7 +605,6 @@ socket.on('connect', () => tell('サーバーに接続しました。'));
 socket.on('disconnect', () => tell('サーバーとの接続が切れました。ページを再読み込みして再参加してください。', true));
 socket.on('notice', data => {
   const message = String(data?.message || '');
-  // サーバーから遅れて届いた場合も、部屋作成の案内をゲーム中に表示しない。
   if (currentScreen === 'game' && message.includes('参加者が入ったらゲームを開始してください。')) return;
   tell(message, data?.isError);
 });
@@ -644,6 +633,7 @@ function renderGame(state) {
     const isMyMainPhase = isMe && state.status !== 'finished'
       && state.currentPlayerIndex === state.myId && state.turnPhase === 'main';
     const canDiscardByClick = isMyMainPhase && p.hand.length > 1;
+    const handMode = canDiscardByClick ? 'discard' : null;
     const openButtons = [];
     if (isMyMainPhase) {
       const seenOpenPairs = new Set();
@@ -657,7 +647,6 @@ function renderGame(state) {
     const handOpenArea = isMyMainPhase
       ? `<div class="hand-open-area"><div class="hand-open-buttons">${openButtons.length ? openButtons.join('') : '<span class="hand-open-empty">オープンできるペアはありません</span>'}</div></div>`
       : '';
-    // 勝利可能な操作がある場合、オープン候補の近くで見落とさないように案内する。
     const opportunityNotices = [];
     if (isMe && (state.connectCandidates || []).length > 0) {
       opportunityNotices.push('<div class="win-opportunity-notice connect-opportunity">⚠ コネクト可能です！オープンする前に、右の操作欄を確認してください。</div>');
@@ -670,9 +659,12 @@ function renderGame(state) {
       && state.currentPlayerIndex === state.myId && state.turnPhase === 'skillChoice';
     const skillTimingNotice = isMySkillChoice
       ? '<div class="skill-timing-notice">✨ 特殊能力を使用できるタイミングです！ 操作欄から能力を選んでください。</div>'
-      : '';
+      : (isMySkipReturn ? '<div class="skill-timing-notice">🔁 スキップ発動：山札の一番上に戻すカードを1枚クリックしてください。</div>' : '');
+    const handHint = isMySkipReturn
+      ? '<span class="muted">山札の上に戻すカードをクリック</span>'
+      : (canDiscardByClick ? '<span class="muted">捨てるカードをクリック</span>' : '');
     const handArea = isMe
-      ? `<div class="hand-line"><strong>あなたの手札（${p.hand.length}枚）</strong>${canDiscardByClick ? '<span class="muted">捨てるカードをクリック</span>' : ''}</div><div class="cards hand-cards">${p.hand.map((card, index) => cardHtml(card, canDiscardByClick ? index : null)).join('') || '<span class="muted">手札なし</span>'}</div>${skillTimingNotice}${opportunityNotice}${handOpenArea}`
+      ? `<div class="hand-line"><strong>あなたの手札（${p.hand.length}枚）</strong>${handHint}</div><div class="cards hand-cards">${p.hand.map((card, index) => cardHtml(card, handMode ? index : null, handMode)).join('') || '<span class="muted">手札なし</span>'}</div>${skillTimingNotice}${opportunityNotice}${handOpenArea}`
       : `<div class="hand-line"><strong>手札</strong><span>${p.handCount}枚（非公開）</span></div>`;
     return `<div class="player-area ${isCurrent?'current':''} ${isMe?'mine':''}">
       <div class="area-head"><div><h3>${escapeHtml(p.name)}${isMe?'（あなた）':''}${p.isCpu?' 🤖':''}</h3><div class="muted">持ち点：<strong class="score">${p.score}点</strong>${!p.isCpu&&!p.connected?' ・切断中（CPU代行）':''}</div></div><div class="coins">${escapeHtml(coinBits)}</div></div>
@@ -683,22 +675,23 @@ function renderGame(state) {
       </div>
     </div>`;
   }).join('');
-  // During the player's main phase, clicking a card in their displayed hand discards it.
-  $('players').querySelectorAll('[data-discard-index]').forEach(cardEl => {
-    const discardClickedCard = () => {
+  $('players').querySelectorAll('[data-hand-index]').forEach(cardEl => {
+    const handleHandCard = () => {
       const current = latestState;
       const myHand = current?.players?.[current.myId]?.hand;
-      if (!current || current.status === 'finished' || current.turnPhase !== 'main'
-          || current.currentPlayerIndex !== current.myId || !myHand || myHand.length <= 1) return;
-      const index = Number(cardEl.dataset.discardIndex);
+      if (!current || current.status === 'finished' || current.currentPlayerIndex !== current.myId || !myHand) return;
+      const index = Number(cardEl.dataset.handIndex);
+      const mode = cardEl.dataset.handMode;
       if (!Number.isInteger(index) || index < 0 || index >= myHand.length) return;
-      act('discard', { index });
+      if (mode === 'discard' && current.turnPhase === 'main' && myHand.length > 1) {
+        act('discard', { index });
+      }
     };
-    cardEl.addEventListener('click', discardClickedCard);
+    cardEl.addEventListener('click', handleHandCard);
     cardEl.addEventListener('keydown', event => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        discardClickedCard();
+        handleHandCard();
       }
     });
   });
@@ -716,7 +709,7 @@ function renderGame(state) {
     });
   });
   renderActions(state);
-  renderBreak(state);
+  renderDrop(state);
   renderLogs(state.logs || []);
   renderEventEffects(state);
   if (state.status === 'finished') {
@@ -767,32 +760,97 @@ function renderActions(s) {
     });
     wrap.appendChild(grid);
     addButton('特殊能力を使用しない', 'skipSkill', {}, 'subtle');
+  } else if (s.turnPhase === 'skillMyPair') {
+    wrap.insertAdjacentHTML('beforeend', '<div style="width:100%">チェンジ：交換に出す自分の公開ペアを選んでください。</div>');
+    (s.myPairOptions || []).forEach(item => addButton(`自分の${item.index+1}組目：${formatPairs([item.pair])}`, 'skillMyPair', { myPairIdx:item.index }, 'primary'));
+    addButton('戻る（能力を選び直す）', 'cancelSkillSelection', {}, 'subtle');
   } else if (s.turnPhase === 'skillTarget') {
     wrap.insertAdjacentHTML('beforeend', '<div style="width:100%">特殊能力の対象を選んでください。</div>');
     (s.targetOptions || []).forEach(t => addButton(`${t.name}（持ち点${t.score}点）`, 'skillTarget', { targetId:t.id }));
     addButton('戻る（能力を選び直す）', 'cancelSkillSelection', {}, 'subtle');
   } else if (s.turnPhase === 'skillPair') {
-    wrap.insertAdjacentHTML('beforeend', `<div style="width:100%">${escapeHtml(s.skillTargetName)} の対象ペアを選んでください（${s.skillId==='break'?'ブレイク':'チェンジ'}）。</div>`);
-    (s.skillPairOptions || []).forEach(item => addButton(`${item.index+1}組目：${formatPairs([item.pair])}`, 'skillPair', { pairIdx:item.index }, s.skillId==='break'?'win':''));
+    wrap.insertAdjacentHTML('beforeend', `<div style="width:100%">${escapeHtml(s.skillTargetName)} の対象ペアを選んでください（チェンジ）。</div>`);
+    (s.skillPairOptions || []).forEach(item => addButton(`${item.index+1}組目：${formatPairs([item.pair])}`, 'skillPair', { pairIdx:item.index }, ''));
+    addButton('戻る（能力を選び直す）', 'cancelSkillSelection', {}, 'subtle');
   } else if (s.turnPhase === 'cpu') {
     wrap.innerHTML = '<span class="muted">CPUが考えています…</span>';
-  } else if (s.turnPhase === 'breakDefense') {
-    wrap.innerHTML = '<span class="muted">ブレイクへの対応を待っています。</span>';
+  } else if (s.turnPhase === 'dropWait') {
+    wrap.innerHTML = '<span class="muted">ドロップへの対応を待っています。</span>';
   } else {
     wrap.innerHTML = '<span class="muted">処理中です。</span>';
   }
 }
-function renderBreak(s) {
-  const box = $('break-panel');
-  if (!s.pendingBreak) { box.hidden = true; box.innerHTML=''; return; }
+let dropSelectedIndices = [];
+let dropSelectionKey = '';
+function renderDrop(s) {
+  const box = $('drop-panel');
+  if (!s.pendingDrop) {
+    box.hidden = true;
+    box.innerHTML = '';
+    dropSelectedIndices = [];
+    dropSelectionKey = '';
+    return;
+  }
   box.hidden = false;
-  const p = s.pendingBreak;
-  if (p.waitingForMe) {
-    box.innerHTML = `<h2>ブレイクを受けました</h2><p>${escapeHtml(s.players[p.attackerId]?.name || '')} により、ペア ${formatPairs([p.pair])} が破壊されました。捨て札に置く順番を選んでください。</p><div class="row"><button id="break-order-0" class="primary">${cardLabel(p.pair[0])} → ${cardLabel(p.pair[1])}</button><button id="break-order-1" class="primary">${cardLabel(p.pair[1])} → ${cardLabel(p.pair[0])}</button></div>`;
-    $('break-order-0').addEventListener('click', () => act('breakDefense', { order:0 }));
-    $('break-order-1').addEventListener('click', () => act('breakDefense', { order:1 }));
+  const d = s.pendingDrop;
+  const attackerName = escapeHtml(s.players[d.attackerId]?.name || '');
+  if (d.waitingForMe) {
+    const me = s.players[s.myId];
+    const pile = me?.discardPile || [];
+    const req = Math.min(Number(d.requiredCount) || 1, pile.length);
+    const key = `${s.roundCount}:${d.attackerId}:${d.targetId}:${pile.length}:${req}`;
+    if (dropSelectionKey !== key) {
+      dropSelectionKey = key;
+      dropSelectedIndices = [];
+    }
+    box.innerHTML = `<h2>ドロップを受けました</h2><p>${attackerName} があなたに【ドロップ】を発動しました。自分の捨て札から <strong>${req}枚</strong> 選んで ${attackerName} の手札に加えてください。</p><div id="drop-hand-row" class="row"></div><div id="drop-confirm-row" class="row" style="margin-top:8px"></div>`;
+    const row = $('drop-hand-row');
+    const confirmRow = $('drop-confirm-row');
+    const confirmBtn = document.createElement('button');
+    confirmBtn.className = 'primary';
+
+    const syncDropUI = () => {
+      Array.from(row.children).forEach((btn, idx) => {
+        const selected = dropSelectedIndices.includes(idx);
+        btn.className = selected ? 'primary' : 'subtle';
+        btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      });
+      confirmBtn.disabled = dropSelectedIndices.length !== req;
+      confirmBtn.textContent = `選択した${req}枚を渡す（${dropSelectedIndices.length}/${req}枚）`;
+    };
+
+    pile.forEach((c, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = cardLabel(c);
+      b.addEventListener('click', () => {
+        if (dropSelectedIndices.includes(idx)) {
+          dropSelectedIndices = dropSelectedIndices.filter(i => i !== idx);
+        } else {
+          if (req === 1) {
+            dropSelectedIndices = [idx];
+          } else if (dropSelectedIndices.length < req) {
+            dropSelectedIndices = [...dropSelectedIndices, idx];
+          }
+        }
+        syncDropUI();
+      });
+      row.appendChild(b);
+    });
+
+    confirmBtn.type = 'button';
+    confirmBtn.addEventListener('click', () => {
+      if (dropSelectedIndices.length === req) {
+        act('dropGive', { indices: dropSelectedIndices });
+      }
+    });
+    confirmRow.appendChild(confirmBtn);
+    syncDropUI();
   } else {
-    box.innerHTML = `<h2>ブレイク対応待ち</h2><p>${escapeHtml(s.players[p.targetId]?.name || '')} が捨て札に置く順番を選んでいます。</p>`;
+    dropSelectedIndices = [];
+    dropSelectionKey = '';
+    const targetName = escapeHtml(d.targetName || s.players[d.targetId]?.name || '');
+    box.innerHTML = `<h2>ドロップ対応待ち</h2><p>${targetName} が捨て札から ${attackerName} に渡すカードを選んでいます。</p>`;
   }
 }
 function renderLogs(logs) {
