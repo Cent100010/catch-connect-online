@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const express = require('express');
@@ -19,8 +20,15 @@ const BLACK_SUITS = new Set(['♠️', '♣️']);
 const rooms = new Map();
 const socketToRoom = new Map();
 
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
+const publicDir = path.join(__dirname, 'public');
+if (fs.existsSync(publicDir)) {
+  app.use(express.static(publicDir));
+}
+app.get(['/', '/index.html'], (req, res) => {
+  const publicIndex = path.join(__dirname, 'public', 'index.html');
+  const rootIndex = path.join(__dirname, 'index.html');
+  const target = fs.existsSync(publicIndex) ? publicIndex : rootIndex;
+  res.sendFile(target);
 });
 
 // ======================== カード・ペア・役判定 ========================
